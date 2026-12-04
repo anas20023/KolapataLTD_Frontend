@@ -9,6 +9,7 @@ PRD.md
 ARCHITECTURE.md
 RULES.md
 CHANGELOG.md
+report/
 
 # Python / environment / test / build artifacts
 __pycache__/

@@ -5,6 +5,7 @@ from typing import Any
 
 from sqlalchemy import JSON, DateTime, Float, String, Text, create_engine, select
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
+from sqlalchemy.pool import StaticPool
 
 from cha_bagan.domain.models import HistoryEvent, Incident, IncidentStatus, Severity
 
@@ -50,7 +51,12 @@ class IdempotencyKeyRow(Base):
 
 class SqlAlchemyAuditStore:
     def __init__(self, database_url: str) -> None:
-        self.engine = create_engine(database_url, future=True)
+        kwargs: dict[str, Any] = {"future": True}
+        if database_url.startswith("sqlite"):
+            kwargs["connect_args"] = {"check_same_thread": False}
+            if database_url.endswith(":memory:"):
+                kwargs["poolclass"] = StaticPool
+        self.engine = create_engine(database_url, **kwargs)
         Base.metadata.create_all(self.engine)
         self._session_factory = sessionmaker(self.engine, expire_on_commit=False)
 

@@ -1,6 +1,6 @@
 # Backend agent instructions
 
-You own `backend/` and `infra/` plus the OpenAPI export. Read root AGENTS.md and CONTEXT.md, shared/API_CONTRACT.md, shared/ACCEPTANCE.md and your README.md before editing. Use the phase documents in order. Do not edit the other agent's source without agreement. Existing code and installed skills should be inspected first.
+You own `backend/` and `infra/` plus the OpenAPI export. Read root `AGENTS.md` and `CONTEXT.md`, `shared/API_CONTRACT.md`, `shared/ACCEPTANCE.md`, `backend/docs/API_RESPONSE_ARCHITECTURE.md`, and your `README.md` before editing. Do not edit the other agent's source without agreement. Coordinate shared API contract updates in `shared/HANDOFF.md`. Existing code and installed skills should be inspected first.
 
 ## Phase order
 1. `backend/docs/01-bootstrap.md`
@@ -13,4 +13,4 @@ You own `backend/` and `infra/` plus the OpenAPI export. Read root AGENTS.md and
 8. `backend/docs/08-learning-reliability.md`
 
 ## Execution protocol
-For each phase: inspect current files → list planned edits → implement → run gates → record actual results in PROGRESS.md → proceed to next phase. If a gate is blocked, record why and do independent work only. Never turn missing fixture data into fake success. No production access or destructive commands. Do not publish or commit without approval. Keep secrets in ignored environment files.
+For each phase: inspect current files → list planned edits → implement → run gates → record actual results in `PROGRESS.md` → proceed to next phase. If a gate is blocked, record why and do independent work only. Never turn missing fixture data into fake success. No production access or destructive commands. Do not publish or commit without approval. Keep secrets in ignored environment files.

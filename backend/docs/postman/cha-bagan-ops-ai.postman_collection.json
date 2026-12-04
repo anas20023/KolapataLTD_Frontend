@@ -1,0 +1,74 @@
+{
+  "info": {
+    "name": "CHA-BAGAN OPS AI (Backend v1)",
+    "_postman_id": "cha-bagan-ops-ai-backend-v1",
+    "description": "Postman collection for CHA-BAGAN OPS AI /api/v1 IncidentCommand API with standardized {success, data, meta, error} response envelope. Swagger UI: {{baseUrl}}/docs",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://127.0.0.1:8000" },
+    { "key": "incidentId", "value": "INC-001" }
+  ],
+  "item": [
+    {
+      "name": "Health & Docs",
+      "item": [
+        { "name": "GET /health/live", "request": { "method": "GET", "url": "{{baseUrl}}/health/live" } },
+        { "name": "GET /health/ready", "request": { "method": "GET", "url": "{{baseUrl}}/health/ready" } },
+        { "name": "GET /metrics", "request": { "method": "GET", "url": "{{baseUrl}}/metrics" } },
+        { "name": "GET /openapi.json (Swagger Spec)", "request": { "method": "GET", "url": "{{baseUrl}}/openapi.json" } }
+      ]
+    },
+    {
+      "name": "Configuration",
+      "item": [
+        { "name": "GET /api/v1/services", "request": { "method": "GET", "url": "{{baseUrl}}/api/v1/services" } },
+        { "name": "GET /api/v1/slo", "request": { "method": "GET", "url": "{{baseUrl}}/api/v1/slo" } }
+      ]
+    },
+    {
+      "name": "Incidents",
+      "item": [
+        { "name": "GET /api/v1/incidents", "request": { "method": "GET", "url": "{{baseUrl}}/api/v1/incidents?page=1&page_size=20" } },
+        { "name": "GET /api/v1/incidents/{incidentId}", "request": { "method": "GET", "url": "{{baseUrl}}/api/v1/incidents/{{incidentId}}" } },
+        { "name": "GET /api/v1/history/{incidentId}", "request": { "method": "GET", "url": "{{baseUrl}}/api/v1/history/{{incidentId}}?limit=50" } },
+        {
+          "name": "POST /api/v1/incidents/{incidentId}/actions (Approved)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": \"roll_back\",\n  \"target\": \"DestinationRule/ledger-service\",\n  \"actor\": \"sre-demo\",\n  \"idempotency_key\": \"revert-ledger-maxconn-001\",\n  \"approved\": true\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/incidents/{{incidentId}}/actions"
+          }
+        },
+        {
+          "name": "POST /api/v1/incidents/{incidentId}/actions (Unapproved -> 409)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": \"roll_back\",\n  \"target\": \"DestinationRule/ledger-service\",\n  \"actor\": \"auto-agent\",\n  \"idempotency_key\": \"revert-ledger-maxconn-002\",\n  \"approved\": false\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/incidents/{{incidentId}}/actions"
+          }
+        },
+        {
+          "name": "POST /api/v1/incidents/{incidentId}/closure",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"actor\": \"sre-demo\",\n  \"budget_consumed\": 0.0164\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/incidents/{{incidentId}}/closure"
+          }
+        }
+      ]
+    }
+  ]
+}
