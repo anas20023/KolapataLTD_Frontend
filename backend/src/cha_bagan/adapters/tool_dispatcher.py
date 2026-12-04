@@ -219,7 +219,7 @@ class ToolDispatcher:
         if tool_name not in ALL_TOOL_NAMES:
             return {"ok": False, "error": f"Tool '{tool_name}' is rejected (not in server allowlist)."}
         clean_args = dict(args or {})
-        svc = clean_args.get("service")
+        svc = clean_args.get("service") or None
         if svc is not None and svc not in KNOWN_SERVICES:
             return {"ok": False, "error": f"Unknown service '{svc}'; exact service ID required."}
 
@@ -333,9 +333,10 @@ class ToolDispatcher:
                 self.seen_rag_chunks.add(ch["chunk_id"])
             res = {"chunks": chunks}
         else:
-            # Proposal tools validate cited evidence IDs before accepting into loop
+            # Proposal tools validate cited evidence IDs (and retrieved RAG chunks) before accepting
             sup = list(clean_args.get("support_ids") or clean_args.get("evidence_ids") or [])
-            unknown = [eid for eid in sup if eid not in self.seen_evidence_ids]
+            known_ids = self.seen_evidence_ids | self.seen_rag_chunks
+            unknown = [eid for eid in sup if eid not in known_ids]
             if sup and unknown:
                 return {"ok": False, "error": f"Cited unknown or unretrieved evidence IDs: {unknown}"}
             return {"ok": True, "proposal": clean_args, "terminal": True}

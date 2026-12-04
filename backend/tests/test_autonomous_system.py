@@ -270,3 +270,91 @@ def test_all_nine_currently_supported_scenarios_autonomous_matrix(tmp_path) -> N
     assert app.state.store.get_incident_bundle(f_inc.id)["verification"]["recovered"] is True
 
     assert set(results.keys()) == set(SUPPORTED_AUTONOMOUS_SCENARIOS)
+
+
+def test_run_isolation_and_distinct_scenario_detections(tmp_path, monkeypatch) -> None:
+    """Verify seeded Scenario A rows never leak into other runs and all 9 scenarios produce distinct detections/causes."""
+    from datetime import UTC, datetime
+
+    from cha_bagan.adapters.seed import seed_from_fixtures
+    from cha_bagan.adapters.tool_dispatcher import ToolDispatcher
+    from cha_bagan.domain.models import Severity
+
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    db_url = f"sqlite:///{(tmp_path / 'isolated.db').as_posix()}"
+    store = SqlAlchemyAuditStore(db_url, create_schema=True)
+    seed_from_fixtures(store)
+    seed_demo_incidents(store, per_scenario=1)
+    # Also simulate baseline unscoped observation emitted at global clock
+    store.save_observation(
+        "UNSCOPED-LEAK-MET",
+        "metric",
+        "payments-api",
+        datetime(2020, 1, 1, tzinfo=UTC),
+        {"evidence_id": "MET-LEAK-A", "name": "envoy_cluster_upstream_rq_pending_overflow", "value": 9999.0},
+        run_id=None,
+        phase="pre_action",
+    )
+
+    store.set_autonomy(AutonomyLevel.L2, actor="test-isolation")
+    orch = AutonomousOrchestrator(store, gemini_client=None)
+
+    seen_targets: dict[str, str] = {}
+    seen_severities: dict[str, Severity] = {}
+    seen_summaries: dict[str, str] = {}
+    for sid in ("A", "B", "C", "D", "F", "G", "I", "Q", "R"):
+        tick = orch.run_once(emit_baseline=True, force_inject=True, scenario_id=sid)
+        inc_id = tick["detected_incidents"][0]
+        inc = store.get_incident(inc_id)
+        sim = store.get_simulation_run_for_incident(inc_id)
+        assert inc is not None and sim is not None
+
+        # Zero unscoped leakage into simulation run
+        run_obs = store.list_observations(run_id=sim["id"], phase="pre_action", limit=200)
+        assert all(o["run_id"] == sim["id"] for o in run_obs)
+        assert not any(o["id"] == "UNSCOPED-LEAK-MET" for o in run_obs)
+        run_revs = store.list_revisions(run_id=sim["id"], limit=50)
+        if sid in {"B", "C", "D"}:
+            assert not any(r.object_name == "ledger-service" and r.id.startswith("CFG-") for r in run_revs)
+
+        seen_severities[sid] = inc.severity
+        seen_summaries[sid] = inc.summary
+        if inc.attributed_cause:
+            seen_targets[sid] = f"{inc.attributed_cause.get('object_kind')}/{inc.attributed_cause.get('object_name')}"
+
+    assert seen_severities["B"] == Severity.SEV_2
+    assert seen_severities["C"] == Severity.SEV_2
+    assert seen_severities["A"] == Severity.SEV_1
+    assert seen_severities["I"] == Severity.SEV_1
+    assert seen_targets["B"] == "DestinationRule/ledger-service-canary"
+    assert seen_targets["C"] == "EnvoyFilter/gateway-local-ratelimit"
+    assert seen_targets["D"] == "VirtualService/payments-to-ledger"
+    assert len({seen_summaries["A"], seen_summaries["B"], seen_summaries["C"], seen_summaries["D"], seen_summaries["G"]}) == 5
+
+    # Verify ToolDispatcher accepts retrieved RAG chunks and still blocks invented IDs
+    disp = ToolDispatcher(store=store, incident_id="INC-001", run_id=None)
+    rag_res = disp.dispatch("search_knowledge", {"query": "DestinationRule UO overflow", "top_k": 2})
+    chunk_id = rag_res["data"]["chunks"][0]["chunk_id"]
+    ok_prop = disp.dispatch(
+        "propose_attribution",
+        {
+            "disposition": "propose",
+            "symptom_service": "payments-api",
+            "mechanism": "UO",
+            "support_ids": [chunk_id],
+            "summary": "RAG supported",
+        },
+    )
+    assert ok_prop["ok"] is True
+    bad_prop = disp.dispatch(
+        "propose_attribution",
+        {
+            "disposition": "propose",
+            "symptom_service": "payments-api",
+            "mechanism": "UO",
+            "support_ids": ["KB-INVENTED-999"],
+            "summary": "Hallucinated ID",
+        },
+    )
+    assert bad_prop["ok"] is False
+

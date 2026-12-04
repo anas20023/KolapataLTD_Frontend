@@ -553,8 +553,10 @@ class SqlAlchemyAuditStore:
                 stmt = stmt.where(ObservationRow.service == service)
             if kind:
                 stmt = stmt.where(ObservationRow.kind == kind)
-            if run_id is not None:
-                stmt = stmt.where(or_(ObservationRow.run_id == run_id, ObservationRow.run_id.is_(None)))
+            if run_id == "":
+                stmt = stmt.where(ObservationRow.run_id.is_(None))
+            elif run_id is not None:
+                stmt = stmt.where(ObservationRow.run_id == run_id)
             if phase is not None:
                 stmt = stmt.where(ObservationRow.phase == phase)
             if max_ts is not None:
@@ -616,8 +618,10 @@ class SqlAlchemyAuditStore:
                 stmt = stmt.where(ConfigRevisionRow.object_name == object_name)
             if source:
                 stmt = stmt.where(ConfigRevisionRow.source == source)
-            if run_id is not None:
-                stmt = stmt.where(or_(ConfigRevisionRow.run_id == run_id, ConfigRevisionRow.run_id.is_(None)))
+            if run_id == "":
+                stmt = stmt.where(ConfigRevisionRow.run_id.is_(None))
+            elif run_id is not None:
+                stmt = stmt.where(ConfigRevisionRow.run_id == run_id)
             if max_ts is not None:
                 stmt = stmt.where(ConfigRevisionRow.committed_at <= max_ts)
             rows = session.scalars(stmt.order_by(ConfigRevisionRow.committed_at.desc()).limit(limit)).all()
@@ -1527,6 +1531,8 @@ class SqlAlchemyAuditStore:
                             "adapter": ag.adapter,
                             "status": ag.status,
                             "steps_used": ag.steps_used,
+                            "termination_reason": ag.termination_reason,
+                            "injection_flags": list(ag.injection_flags or []),
                         }
                         if ag
                         else None,

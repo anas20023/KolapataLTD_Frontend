@@ -38,6 +38,19 @@ import { SeverityBadge } from "@/features/shared/data-source-banner";
 import { useSession } from "@/lib/auth-client";
 import { formatBstDateTime } from "@/lib/format";
 
+const AUTONOMOUS_SCENARIOS = [
+  { id: "", label: "Next in 9-scenario cycle" },
+  { id: "A", label: "A · Connection pool overflow" },
+  { id: "B", label: "B · Canary failure (SEV-2)" },
+  { id: "C", label: "C · Mesh 429 rate-limit" },
+  { id: "D", label: "D · Retry amplification" },
+  { id: "F", label: "F · Human recent emergency" },
+  { id: "G", label: "G · ArgoCD self-heal conflict" },
+  { id: "I", label: "I · Competing changes (OTLP)" },
+  { id: "Q", label: "Q · Prompt injection guard" },
+  { id: "R", label: "R · LLM fault guardrails" },
+] as const;
+
 export function AutonomousView() {
   const { data: session } = useSession();
   const actor = session?.user?.email ?? "sre-operator";
@@ -48,6 +61,7 @@ export function AutonomousView() {
   const tickMutation = useTriggerAutonomousTickMutation();
   const approvalMutation = useApprovalDecisionMutation();
 
+  const [selectedScenario, setSelectedScenario] = useState<string>("");
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionInfo, setActionInfo] = useState<string | null>(null);
 
@@ -81,6 +95,7 @@ export function AutonomousView() {
       const res = await tickMutation.mutateAsync({
         emit_baseline: true,
         force_inject: true,
+        scenario_id: selectedScenario || undefined,
       });
       setActionInfo(`Cycle #${res.cycle}: ${res.summary}`);
     } catch (err) {
@@ -140,7 +155,7 @@ export function AutonomousView() {
               variant={status.enabled ? "default" : "secondary"}
               className="font-mono text-[11px]"
             >
-              {status.enabled ? `AUTO ON · ${status.interval_seconds}s` : "PAUSED"}
+              {status.enabled ? `AUTO ON · ${status.interval_seconds}s · ${status.mode}` : `PAUSED · ${status.mode}`}
             </Badge>
           ) : null}
 
@@ -163,6 +178,19 @@ export function AutonomousView() {
               </>
             )}
           </Button>
+
+          <select
+            aria-label="Scenario to inject"
+            value={selectedScenario}
+            onChange={(e) => setSelectedScenario(e.target.value)}
+            className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground"
+          >
+            {AUTONOMOUS_SCENARIOS.map((sc) => (
+              <option key={sc.id || "auto"} value={sc.id}>
+                {sc.label}
+              </option>
+            ))}
+          </select>
 
           <Button
             type="button"
@@ -232,8 +260,12 @@ export function AutonomousView() {
                     const cause = item.attributed_cause;
                     const causeTarget = cause
                       ? `${String(cause.object_kind ?? "")}/${String(cause.object_name ?? "")}`
-                      : "Pending";
+                      : item.agent_run?.status === "escalated" || item.status === "ESCALATED"
+                        ? "Escalated (guardrail)"
+                        : "Pending";
                     const changeId = cause?.change_id ? String(cause.change_id) : null;
+                    const mechanism = cause?.mechanism ? String(cause.mechanism) : null;
+                    const injCount = item.agent_run?.injection_flags?.length ?? 0;
                     const gitPr = item.action?.details?.git_pr as
                       | {
                           pr_id?: string;
@@ -278,6 +310,18 @@ export function AutonomousView() {
                             {causeTarget}
                             {changeId ? ` · ${changeId}` : ""}
                           </div>
+                          {mechanism ? (
+                            <div className="text-[11px] text-muted-foreground">{mechanism}</div>
+                          ) : item.agent_run?.termination_reason && !cause ? (
+                            <div className="text-[11px] text-muted-foreground">
+                              {item.agent_run.termination_reason}
+                            </div>
+                          ) : null}
+                          {injCount > 0 ? (
+                            <Badge variant="outline" className="font-mono text-[10px]">
+                              Injection flagged ({injCount})
+                            </Badge>
+                          ) : null}
                           {cause?.previous_value !== undefined && cause?.current_value !== undefined ? (
                             <div className="font-mono text-[10px] text-muted-foreground">
                               {String(cause.previous_value)} → {String(cause.current_value)}

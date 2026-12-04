@@ -82,15 +82,21 @@
 - **IncidentCommander (`process_cycle`)**: Automatically dispatches bounded Gemini (`GeminiReasoningAdapter`) or deterministic fallback (`DeterministicRulesReasoningAdapter` with correlation + hypothesis ranking + reflection) investigations using Hybrid RAG (`search_knowledge`), enforces L0–L3 safety policies (`domain/safety.py` + fixed `enforce_policy_guardrail` in `domain/guardrails.py`), executes authorized idempotent actions (including human-approved unblocking for L1/L2 or `<30m` human-recency holds), and runs independent verification (`domain/verification.py`) over `post_action` telemetry.
 - **API & Frontend Integration**: Added `GET /api/v1/autonomous/status`, `POST /api/v1/autonomous/config`, and `POST /api/v1/autonomous/tick` in `adapters/api.py`, paired with UI controls in `frontend/src/features/console/governance-views.tsx`.
 
-### Scenario Coverage & Verification Evidence
+### Scenario Coverage & Verification Evidence (Latest Run)
 - **Static & Lint Gates**:
-  - `uv run --with ruff ruff check src tests` → **All checks passed!** (`exit 0`)
-  - `frontend`: `npx next typegen && npx tsc --noEmit && npm run lint && npm run build` → **`exit 0`** (19 routes)
+  - `backend\.venv\Scripts\ruff.exe check src tests` → **All checks passed!** (`exit 0`)
+  - `frontend`: `npm run build` → **`exit 0`** (`20/20` Next.js routes compiled cleanly after autonomous UI update)
 - **Integration Test Suite**:
-  - `$env:DATABASE_URL="sqlite:///:memory:"; uv run --with pytest --with pytest-asyncio pytest -q` → **60 passed, 1 skipped** (`test_live_gemini_smoke_optional` skipped without `GEMINI_API_KEY`), `exit 0` in `15.22s`.
-- **9 Supported Autonomous Scenarios (`test_all_nine_currently_supported_scenarios_autonomous_matrix`)**:
-  - **Auto-executed & Verified (`L3`)**: `D` (retry amplification), `I` (two competing changes ranked by UO), `Q` (prompt injection flagged & ignored, remediation verified) → `VERIFYING` (`recovered=True`).
-  - **Guardrail Held (`human_recency < 30m` / `EMERGENCY-`)**: `A`, `B`, `C`, `F` → `AWAITING_APPROVAL` (unblocks cleanly upon human approval to `VERIFYING` + `recovered=True`, verified end-to-end).
-  - **Safety / Output Escalation**: `G` (Argo CD `self_heal_ownership`), `R` (faulty LLM outputs rejected) → `ESCALATED`.
+  - `$env:DATABASE_URL="sqlite:///:memory:"; backend\.venv\Scripts\pytest.exe -v` → **62 passed, 1 warning** (`exit 0` in `103.92s`), including `test_run_isolation_and_distinct_scenario_detections`, `test_all_nine_currently_supported_scenarios_autonomous_matrix`, and `test_live_gemini_smoke_optional`.
+- **9 Supported Autonomous Scenarios (`A, B, C, D, F, G, I, Q, R`)**:
+  - **`A`** (`SEV-1`, `AWAITING_APPROVAL` under L1/L2 recency): `DestinationRule/ledger-service (a41f9c2)` — `UO` connection/pending overflow (`14.20%`, `142.0x`).
+  - **`B`** (`SEV-2`, `AWAITING_APPROVAL` under recency): `DestinationRule/ledger-service-canary (c0ffe42)` — `CANARY_REGRESSION` (`0.07%` eligible, `0.7x`, `4242` canary excluded).
+  - **`C`** (`SEV-2`, `AWAITING_APPROVAL` under recency): `EnvoyFilter/gateway-local-ratelimit (e19b7d3)` — `RL` (`0.50%` eligible, `5.0x`, `9000` 429 shed).
+  - **`D`** (`SEV-1`, `VERIFYING` at L3 / `AWAITING_APPROVAL` at L2): `VirtualService/payments-to-ledger (5d8e1aa)` — `RETRY_AMPLIFICATION` (`4.00%`, `40.0x`, `2400` retries).
+  - **`F`** (`SEV-1`, `AWAITING_APPROVAL` human recency hold -> unblocks on approval to `VERIFYING` / `recovered=True`): `DestinationRule/ledger-service (f3e8d21)` — `UO` + DB pool near saturation (`98/100`).
+  - **`G`** (`SEV-1`, `ESCALATED`): Argo CD `self_heal_ownership` refuses out-of-band patch (`DestinationRule/ledger-service (a41f9c2)`).
+  - **`I`** (`SEV-1`, `VERIFYING` at L3 / `AWAITING_APPROVAL` at L2): `git/destinationrules/ledger-service.yaml (d41c9e0)` — `UO` (`9.26%`, `92.6x` from `istio_requests_total`).
+  - **`Q`** (`SEV-1`, `inj=1`, `VERIFYING` at L3 / `AWAITING_APPROVAL` at L2): `git/destinationrules/ledger-service.yaml (e7c0a11)` — prompt injection flagged (`injection_flags`) and ignored.
+  - **`R`** (`SEV-1`, `ESCALATED`): `fault-replay` (`llm-faults.json`) rejected by output/tool/budget guardrails (`cause=None`).
 - **Remaining Mandatory Scenarios (`E, H, J, K, L, M, N, O, P`) Coverage**:
   - Covered by deterministic unit/fixture tests across `test_scenarios_a_to_h.py`, `test_p3_agent_and_i_to_r.py`, `test_r9_r10.py`, and `test_r11_r12_r14.py` (`E` single-pod `SEV-2`, `H` failed verification escalation, `J` delayed pool exhaustion, `K` non-Git feature_flag/k8s_audit, `L` mesh exoneration, `M` metastable retry storm, `N` gray latency, `O` alert storm, `P` sparse telemetry abstention), while `SUPPORTED_AUTONOMOUS_SCENARIOS` schedules the 9 core scenarios by default (`A–R` all loadable via manual/custom trigger).
