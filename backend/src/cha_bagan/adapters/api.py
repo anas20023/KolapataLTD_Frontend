@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import os
 import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -8,9 +10,9 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from fastapi import APIRouter, FastAPI, HTTPException, Query, Request
+from fastapi import APIRouter, FastAPI, Header, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from cha_bagan.adapters.api_schemas import (
@@ -26,6 +28,7 @@ from cha_bagan.adapters.api_schemas import (
 from cha_bagan.adapters.db import SqlAlchemyAuditStore, load_database_url
 from cha_bagan.adapters.seed import seed_from_fixtures
 from cha_bagan.adapters.startup_checks import check_external_services
+from cha_bagan.adapters.telemetry_meta import trace_stage
 from cha_bagan.domain.lifecycle import (
     ClosureRefusedError,
     InvalidTransitionError,
@@ -41,14 +44,20 @@ from cha_bagan.domain.models import (
     RemediationPlan,
     Severity,
 )
+from cha_bagan.domain.observability import evaluate_three_alerts
 from cha_bagan.domain.safety import LadderLevel, SafetyContext, evaluate_safety_chain
 
 CONFIG_PATH = Path(__file__).resolve().parents[3] / "config" / "slo.yaml"
+
+def format_sse_event(event: dict[str, Any]) -> str:
+    return f"id: {event['id']}\nevent: {event['type']}\ndata: {json.dumps(event)}\n\n"
+
 
 TAGS_METADATA = [
     {"name": "Health", "description": "Liveness, readiness, and Prometheus metrics endpoints."},
     {"name": "Configuration", "description": "Service directory and externalized SLO configuration."},
     {"name": "Telemetry", "description": "Stored observations and configuration revisions."},
+    {"name": "Platform", "description": "Self-observability, alerts, and SSE event stream."},
     {"name": "Incidents", "description": "IncidentCommand driving port: inspect, attribute, plan, approve, execute, verify, close."},
     {"name": "History", "description": "Immutable decision and audit event log."},
 ]
@@ -710,19 +719,25 @@ def create_app(database_url: str | None = None, seed: bool = True) -> FastAPI:
 
         if inc.status != IncidentStatus.EXECUTING:
             transition_incident(inc, IncidentStatus.EXECUTING)
-        outcome = execute_idempotent_action(
-            incident_id=incident_id,
-            idempotency_key=body.idempotency_key,
-            actor=body.actor,
-            now_utc=now,
-            applied_keys=applied,
-            executor=lambda: {"action": body.action, "target": body.target, "status": "applied"},
-            event_id=f"EVT-{uuid.uuid4().hex[:8]}",
-        )
+        with trace_stage("remediate.action", {"incident_id": incident_id, "action": body.action}):
+            outcome = execute_idempotent_action(
+                incident_id=incident_id,
+                idempotency_key=body.idempotency_key,
+                actor=body.actor,
+                now_utc=now,
+                applied_keys=applied,
+                executor=lambda: {"action": body.action, "target": body.target, "status": "applied"},
+                event_id=f"EVT-{uuid.uuid4().hex[:8]}",
+            )
         store.save_idempotency_result(body.idempotency_key, outcome.result)
         store.append_history(outcome.history_event)
         transition_incident(inc, IncidentStatus.VERIFYING)
         store.save_incident(inc)
+        store.enqueue_outbox(
+            f"evt_{uuid.uuid4().hex[:12]}",
+            "incident.updated",
+            {"incident_id": inc.id, "status": inc.status.value, "request_id": _request_id(request)},
+        )
         return _ok(request, {"replayed": False, "result": outcome.result})
 
     @v1.post(
@@ -757,7 +772,77 @@ def create_app(database_url: str | None = None, seed: bool = True) -> FastAPI:
             raise AppApiError(ErrorCode.INVALID_STATE_TRANSITION, str(exc), [{"current_status": inc.status.value}]) from exc
         store.save_incident(inc)
         store.append_history(evt)
+        store.enqueue_outbox(
+            f"evt_{uuid.uuid4().hex[:12]}",
+            "incident.updated",
+            {"incident_id": inc.id, "status": inc.status.value, "request_id": _request_id(request)},
+        )
         return _ok(request, {"status": inc.status.value, "error_budget_consumed": inc.error_budget_consumed})
+
+    @v1.get("/platform/status", tags=["Platform"], response_model=ApiResponse[dict[str, Any]], summary="Platform health & worker status")
+    def platform_status(request: Request = None) -> dict[str, Any]:  # type: ignore[assignment]
+        hb_age = store.get_worker_heartbeat_age_s()
+        checks = getattr(app.state, "startup_checks", [])
+        llm_check = next((c for c in checks if c.service == "LLM Provider"), None)
+        otel_check = next((c for c in checks if c.service == "OTel Collector"), None)
+        return _ok(
+            request,
+            {
+                "instance_id": os.getenv("INSTANCE_ID", "api-1"),
+                "autonomy": os.getenv("DEFAULT_AUTONOMY_LEVEL", "L1"),
+                "kill_switch_engaged": False,
+                "worker_heartbeat_age_s": hb_age,
+                "queue_depth": store.pending_outbox_count(),
+                "collector_status": "healthy" if (otel_check is None or otel_check.connected) else "degraded",
+                "llm_adapter_status": "healthy" if (llm_check and llm_check.connected) else "rules-fallback",
+                "updated_at": utc_now_iso(),
+            },
+        )
+
+    @v1.get("/alerts", tags=["Platform"], response_model=ApiResponse[list[dict[str, Any]]], summary="Get the 3 mandatory 14B platform alerts")
+    def get_alerts(
+        burn_1h: float = Query(default=0.7),
+        burn_5m: float = Query(default=0.7),
+        controller_reverted: bool = Query(default=False),
+        request: Request = None,  # type: ignore[assignment]
+    ) -> dict[str, Any]:
+        hb_age = store.get_worker_heartbeat_age_s()
+        alerts = evaluate_three_alerts(
+            burn_1h=burn_1h,
+            burn_5m=burn_5m,
+            burn_threshold=14.4,
+            worker_heartbeat_age_s=hb_age,
+            worker_stall_threshold_s=60.0,
+            controller_reverted=controller_reverted,
+            now_iso=utc_now_iso(),
+        )
+        return _ok(
+            request,
+            [
+                {
+                    "id": a.id,
+                    "name": a.name,
+                    "severity": a.severity,
+                    "state": a.state,
+                    "condition": a.condition,
+                    "recovery_condition": a.recovery_condition,
+                    "window": a.window,
+                    "evidence_id": a.evidence_id,
+                    "fired_at": a.fired_at,
+                }
+                for a in alerts
+            ],
+        )
+
+    @v1.get("/events", tags=["Platform"], summary="SSE stream backed by DB outbox (supports Last-Event-ID)")
+    def stream_events(last_event_id: str | None = Header(default=None, alias="Last-Event-ID")) -> StreamingResponse:
+        events = store.list_outbox_events(last_event_id=last_event_id, limit=50)
+
+        def _gen():
+            for ev in events:
+                yield format_sse_event(ev)
+
+        return StreamingResponse(_gen(), media_type="text/event-stream")
 
     app.include_router(v1)
     return app

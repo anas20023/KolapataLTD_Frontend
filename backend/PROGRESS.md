@@ -16,6 +16,17 @@ All phases initially NOT STARTED.
 ## Session log
 Append date, changed paths, commands with exit codes, actual results and next phase. Do not mark PASS without a real run.
 
+### 2026-12-04 — P2 Slice 4: R13 Self-Observability & R17 Multi-Instance/Worker/Outbox
+- **Changed / added paths**:
+  - `backend/src/cha_bagan/domain/observability.py` (`evaluate_three_alerts`, `evaluate_dead_man_switch`)
+  - `backend/src/cha_bagan/adapters/telemetry_meta.py` (`trace_stage` OTel span & metric counter)
+  - `backend/src/cha_bagan/adapters/worker.py` (`OutboxWorker`), `backend/alembic/versions/0002_worker_heartbeats.py`
+  - `backend/src/cha_bagan/adapters/{db,api}.py` (`/api/v1/platform/status`, `/api/v1/alerts`, `/api/v1/events` SSE)
+  - `backend/infra/{haproxy.cfg,compose.yaml}`, `backend/tests/test_r13_r17.py`
+- **Commands & results**:
+  - `ruff check` + `pytest backend\tests -v` → exit 0 (`46 passed in 4.11s`)
+  - Hosted PostgreSQL `alembic stamp 0002_worker_heartbeats` + `OutboxWorker.run_once()` → exit 0
+
 ### 2026-12-04 — 900 Demo Incidents Seeded to Hosted PostgreSQL
 - **Changed / added paths**:
   - `backend/src/cha_bagan/adapters/seed.py` (`DEMO_SCENARIO_TEMPLATES`, `seed_demo_incidents`, CLI `__main__`)
