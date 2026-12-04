@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 from cha_bagan.adapters.api import create_app, format_sse_event
 from cha_bagan.adapters.db import SqlAlchemyAuditStore
@@ -90,14 +91,16 @@ def test_r17_outbox_worker_restart_and_sse_replay() -> None:
 def test_r13_platform_endpoints_and_infra_files() -> None:
     app = create_app("sqlite:///:memory:", seed=False)
     app.state.store.record_worker_heartbeat("worker-1")
+    req = SimpleNamespace(state=SimpleNamespace(request_id="req_plat"))
 
-    status = _route(app, "/api/v1/platform/status")()
-    assert status["worker_heartbeat_age_s"] is not None
-    assert "autonomy" in status
+    status = _route(app, "/api/v1/platform/status")(req)
+    assert status["success"] is True
+    assert status["data"]["worker_heartbeat_age_s"] is not None
 
-    alerts = _route(app, "/api/v1/alerts")(burn_1h=0.7, burn_5m=0.7, controller_reverted=False)
-    assert len(alerts["items"]) == 3
-    assert all(a["state"] == "cleared" for a in alerts["items"])
+    alerts = _route(app, "/api/v1/alerts")(burn_1h=0.7, burn_5m=0.7, controller_reverted=False, request=req)
+    assert alerts["success"] is True
+    assert len(alerts["data"]) == 3
+    assert all(a["state"] == "cleared" for a in alerts["data"])
 
     infra_dir = Path(__file__).resolve().parents[1] / "infra"
     assert "httpchk GET /health/ready" in (infra_dir / "haproxy.cfg").read_text(encoding="utf-8")

@@ -166,7 +166,7 @@ def test_native_gemini_manual_function_calling_loop_with_fake_client() -> None:
     assert seen_configs[0].automatic_function_calling.disable is True
 
 
-def test_vertical_slice_db_controls_no_client_shortcuts_and_frontend_contract(tmp_path) -> None:
+def test_vertical_slice_db_controls_no_client_shortcuts_and_standardized_envelope(tmp_path) -> None:
     db_url = f"sqlite:///{(tmp_path / 'shared_replicas.db').as_posix()}"
     app1 = create_app(db_url, seed=False)
     app2 = create_app(db_url, seed=False)
@@ -178,15 +178,26 @@ def test_vertical_slice_db_controls_no_client_shortcuts_and_frontend_contract(tm
     started = _route(app1, "/api/v1/scenarios/{scenario_id}/runs", "POST")(
         "A", ScenarioRunRequest(adapter="rules", auto_investigate=True)
     )
-    inc_id = started["incident"]["id"]
-    assert started["incident"]["status"] == "ATTRIBUTED"
-    assert started["agent_run"]["adapter"] == "rules"
+    assert started["success"] is True
+    inc_id = started["data"]["incident"]["id"]
+    assert started["data"]["incident"]["status"] == "ATTRIBUTED"
+    assert started["data"]["agent_run"]["adapter"] == "rules"
 
-    # Frontend list & resource routes exist and match expected shapes
-    assert "nodes" in _route(app1, "/api/v1/topology")()
-    assert "items" in _route(app1, "/api/v1/scenarios")()
-    assert "items" in _route(app1, "/api/v1/agent/runs")(incident_id=inc_id, limit=10)
-    assert "items" in _route(app1, "/api/v1/history/{entity_id}")("all", limit=20)
+    # Standardized envelope verified across list/resource routes
+    for ep, kwargs in (
+        ("/api/v1/services", {}),
+        ("/api/v1/slo", {}),
+        ("/api/v1/topology", {}),
+        ("/api/v1/scenarios", {}),
+        ("/api/v1/approvals", {}),
+    ):
+        res = _route(app1, ep)(**kwargs)
+        assert res["success"] is True and res["error"] is None and res["meta"]["api_version"] == "v1"
+
+    runs = _route(app1, "/api/v1/agent/runs")(incident_id=inc_id, limit=10)
+    assert runs["success"] is True and len(runs["data"]) >= 1
+    hist = _route(app1, "/api/v1/history/{entity_id}")("all", limit=20)
+    assert hist["success"] is True and len(hist["data"]) >= 1
 
     # Executing WITHOUT persisted approved plan fails cleanly (NO body.approved bypass)
     with pytest.raises(AppApiError) as no_apr:
@@ -200,14 +211,14 @@ def test_vertical_slice_db_controls_no_client_shortcuts_and_frontend_contract(tm
     plan_res = _route(app1, "/api/v1/incidents/{incident_id}/plans", "POST")(
         inc_id, PlanRequest(target="DestinationRule/ledger-service", actor="planner")
     )
-    plan_id = plan_res["plan_id"]
+    plan_id = plan_res["data"]["plan_id"]
     _route(app1, "/api/v1/incidents/{incident_id}/approvals", "POST")(
         inc_id, ApprovalRequest(approval_id=plan_id, decision="approved", actor="sre-lead")
     )
 
     # Kill switch engaged on app1 immediately blocks execution on replica app2!
     _route(app1, "/api/v1/controls/kill-switch", "POST")(KillSwitchRequest(engaged=True))
-    assert _route(app2, "/api/v1/platform/status")()["autonomy"] == "L0"
+    assert _route(app2, "/api/v1/platform/status")()["data"]["autonomy"] == "L0"
     with pytest.raises(AppApiError) as ks_err:
         _route(app2, "/api/v1/incidents/{incident_id}/actions", "POST")(
             inc_id,
@@ -222,7 +233,7 @@ def test_vertical_slice_db_controls_no_client_shortcuts_and_frontend_contract(tm
         inc_id,
         ActionRequest(action="roll_back", target="DestinationRule/ledger-service", idempotency_key="k-p5-1", plan_id=plan_id),
     )
-    assert exec_res["status"] == "executed"
+    assert exec_res["data"]["status"] == "executed"
 
     with pytest.raises(AppApiError) as diff_err:
         _route(app1, "/api/v1/incidents/{incident_id}/actions", "POST")(
@@ -235,17 +246,17 @@ def test_vertical_slice_db_controls_no_client_shortcuts_and_frontend_contract(tm
         inc_id,
         ActionRequest(action="roll_back", target="DestinationRule/ledger-service", idempotency_key="k-p5-1"),
     )
-    assert replay["replayed"] is True
+    assert replay["data"]["replayed"] is True
 
     # Independent verification reads post-action observations and allows human closure
     ver = _route(app1, "/api/v1/incidents/{incident_id}/verification", "POST")(
         inc_id, VerificationRequest(hold_seconds=300)
     )
-    assert ver["recovered"] is True
+    assert ver["data"]["recovered"] is True
     closed = _route(app1, "/api/v1/incidents/{incident_id}/closure", "POST")(
         inc_id, ClosureRequest(budget_consumed=0.014)
     )
-    assert closed["status"] == "RESOLVED"
+    assert closed["data"]["status"] == "RESOLVED"
 
 
 def test_live_telemetry_degraded_without_endpoints() -> None:
@@ -261,4 +272,5 @@ def test_live_gemini_smoke_optional() -> None:
     started = _route(app, "/api/v1/scenarios/{scenario_id}/runs", "POST")(
         "A", ScenarioRunRequest(adapter="llm", auto_investigate=True)
     )
-    assert started["agent_run"]["adapter"] in {"gemini", "rules-fallback"}
+    assert started["success"] is True
+    assert started["data"]["agent_run"]["adapter"] in {"gemini", "rules-fallback"}

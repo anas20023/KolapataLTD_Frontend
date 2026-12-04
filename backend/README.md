@@ -37,7 +37,7 @@ backend/
     ports/
       driven.py & driving.py      # Protocol/ABC interfaces (AuditStore, Reasoning, IncidentCommand, etc.)
     adapters/
-      api.py & api_schemas.py     # FastAPI `/api/v1/*` & SSE (P5 aligns DTOs/CORS to frontend/src/types/api.ts)
+      api.py & api_schemas.py     # FastAPI `/api/v1/*` with unified `{success, data, meta, error}` envelope & CORSMiddleware
       db.py                       # Hosted PostgreSQL SQLAlchemy store (`DATABASE_URL` in `.env`)
       seed.py                     # Scenario A (`INC-001`) + 900 demo incidents seeder (P5 adds raw run telemetry)
       fixture_loader.py           # Loader for `docs/problem-statement/fixtures/`

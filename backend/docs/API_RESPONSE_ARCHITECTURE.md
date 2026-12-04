@@ -1,13 +1,7 @@
 # Standardized API Response Architecture & Shared Contract Proposal
 
-> [!IMPORTANT]
-> **P5 Frontend Compatibility Update (`2026-12-05`)**: Audit ([METHODOLOGY_AUDIT.md](METHODOLOGY_AUDIT.md) & [ADR-0006](adr/0006-gemini-native-tools-hybrid-rag-and-simulation-isolation.md)) verified that the frozen frontend (`frontend/src/lib/api.ts`, `frontend/src/types/api.ts`, `frontend/src/features/console/queries.ts`) consumes:
-> - **List endpoints**: `{ "items": [...], "total": number, "next_cursor": string | null, "source": "mock"|"fixture"|"live"|"degraded" }`
-> - **Single resources** (`/incidents/{id}`, `/topology`, `/platform/status`): unwrapped resource DTO JSON at top level
-> - **Error bodies**: `{ "error": string, "message": string, "detail": string, "fields"?: Record<string, string> }`
-> - **CORS**: Explicit origin (`http://localhost:3000` / `ALLOWED_ORIGINS`) with `allow_credentials=True`
->
-> **Current Code vs P5 Target**: Current `adapters/api.py` (P0–P4) implements `{ "success", "data", "meta", "error" }` below. Because `frontend/` cannot be modified under backend scope, **P5 aligns `/api/v1/*` directly with `frontend/src/types/api.ts`** (and updates `tests/test_api.py` + Postman accordingly). The specification below remains as P0–P4 baseline documentation.
+> [!NOTE]
+> **Active Backend Standard**: ALL JSON REST endpoints (`/api/v1/*`, `/health/live`, `/health/ready`) and all error handlers return the standardized `{ "success", "data", "meta", "error" }` envelope defined in this specification (including P5 `/topology`, `/approvals`, `/agent/runs`, `/scenarios`, `/scenarios/{id}/runs`, `/reopen`, and `/resume` routes), paired with `CORSMiddleware` and `X-Request-Id` propagation. Only `/metrics` (Prometheus text exposition) and `/api/v1/events` (SSE stream) keep their native wire protocols.
 
 > **Scope Note**: Drafted in `backend/docs/` for cross-team review and synchronization into `shared/API_CONTRACT.md`, `shared/ACCEPTANCE.md`, and `shared/HANDOFF.md` before modifying live client or server contracts.  
 > **Status**: Architecture Specification (supersedes legacy `{error, message, detail}` draft upon OpenAPI freeze).

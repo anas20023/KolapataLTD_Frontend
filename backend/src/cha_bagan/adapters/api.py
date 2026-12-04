@@ -5,6 +5,7 @@ import os
 import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from math import ceil
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +16,16 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from cha_bagan.adapters.api_schemas import AppApiError, ErrorCode, FrontendErrorBody, utc_now_iso
+from cha_bagan.adapters.api_schemas import (
+    ApiErrorBody,
+    ApiErrorResponse,
+    ApiMeta,
+    ApiResponse,
+    AppApiError,
+    ErrorCode,
+    PaginationMeta,
+    utc_now_iso,
+)
 from cha_bagan.adapters.db import (
     SqlAlchemyAuditStore,
     compute_action_digest,
@@ -61,6 +71,16 @@ from cha_bagan.domain.verification import evaluate_recovery_state
 CONFIG_PATH = Path(__file__).resolve().parents[3] / "config" / "slo.yaml"
 AGENT_CONFIG_PATH = Path(__file__).resolve().parents[3] / "config" / "agent.yaml"
 
+TAGS_METADATA = [
+    {"name": "Health", "description": "Liveness, readiness, and Prometheus metrics endpoints."},
+    {"name": "Configuration", "description": "Service directory, topology, and SLO configuration."},
+    {"name": "Telemetry", "description": "Scoped observations and configuration revisions."},
+    {"name": "Incidents", "description": "IncidentCommand driving port: inspect, attribute, plan, approve, execute, verify, close."},
+    {"name": "History", "description": "Immutable decision and audit event log."},
+    {"name": "Platform", "description": "Self-observability, alerts, SSE event stream, autonomy controls, and Gemini agent runs."},
+    {"name": "Scenarios", "description": "Isolated simulation scenarios (zero answer leakage)."},
+]
+
 
 def format_sse_event(event: dict[str, Any]) -> str:
     return f"id: {event['id']}\nevent: {event['type']}\ndata: {json.dumps(event)}\n\n"
@@ -82,17 +102,45 @@ def _allowed_origins() -> list[str]:
     return [o.strip() for o in raw.split(",") if o.strip()]
 
 
+def _request_id(request: Request | None) -> str:
+    if request is not None and hasattr(request.state, "request_id"):
+        return str(request.state.request_id)
+    return f"req_{uuid.uuid4().hex[:16]}"
+
+
+def _ok(request: Request | None, data: Any, pagination: PaginationMeta | None = None) -> dict[str, Any]:
+    return ApiResponse(
+        success=True,
+        data=data,
+        meta=ApiMeta(
+            request_id=_request_id(request),
+            timestamp=utc_now_iso(),
+            api_version="v1",
+            pagination=pagination,
+        ),
+        error=None,
+    ).model_dump()
+
+
 def _error_json(
     request: Request | None,
     status_code: int,
-    code: str,
+    code: ErrorCode,
     message: str,
-    detail: str = "",
-    fields: dict[str, str] | None = None,
+    details: list[dict[str, Any]] | None = None,
 ) -> JSONResponse:
-    rid = getattr(request.state, "request_id", f"req_{uuid.uuid4().hex[:12]}") if request is not None else f"req_{uuid.uuid4().hex[:12]}"
-    body = FrontendErrorBody(error=code, message=message, detail=detail or message, fields=fields).model_dump()
-    return JSONResponse(status_code=status_code, content=body, headers={"X-Request-Id": str(rid)})
+    rid = _request_id(request)
+    body = ApiErrorResponse(
+        success=False,
+        data=None,
+        meta=ApiMeta(request_id=rid, timestamp=utc_now_iso(), api_version="v1"),
+        error=ApiErrorBody(code=code, message=message, details=details or []),
+    ).model_dump()
+    return JSONResponse(status_code=status_code, content=body, headers={"X-Request-Id": rid})
+
+
+class HealthDto(BaseModel):
+    status: str
 
 
 class IncidentPatchRequest(BaseModel):
@@ -178,24 +226,28 @@ class ScenarioRunRequest(BaseModel):
 
 
 def app_api_error_handler(request: Request, exc: AppApiError) -> JSONResponse:
-    return _error_json(request, exc.status_code, exc.code.value, exc.message, exc.detail, exc.fields)
+    return _error_json(request, exc.status_code, exc.code, exc.message, exc.details)
 
 
 def validation_error_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
-    fields: dict[str, str] = {}
-    for err in exc.errors():
-        loc = ".".join(str(p) for p in err.get("loc", []) if p != "body") or "request"
-        fields[loc] = str(err.get("msg", "Invalid value"))
-    return _error_json(request, 422, ErrorCode.VALIDATION_ERROR.value, "One or more fields failed validation.", "Check request fields.", fields)
+    details = [
+        {
+            "field": ".".join(str(part) for part in err.get("loc", []) if part != "body") or "request",
+            "issue": str(err.get("msg", "Invalid value")),
+            "type": str(err.get("type", "validation_error")),
+        }
+        for err in exc.errors()
+    ]
+    return _error_json(request, 422, ErrorCode.VALIDATION_ERROR, "One or more fields failed validation.", details)
 
 
 def http_exception_handler(request: Request, exc: HTTPException) -> JSONResponse:
-    code = ErrorCode.RESOURCE_NOT_FOUND.value if exc.status_code == 404 else ErrorCode.INVALID_REQUEST.value
-    return _error_json(request, exc.status_code, code, str(exc.detail), str(exc.detail))
+    code = ErrorCode.RESOURCE_NOT_FOUND if exc.status_code == 404 else ErrorCode.INVALID_REQUEST
+    return _error_json(request, exc.status_code, code, str(exc.detail))
 
 
 def unhandled_exception_handler(request: Request, _exc: Exception) -> JSONResponse:
-    return _error_json(request, 500, ErrorCode.INTERNAL_SERVER_ERROR.value, "Internal server error.", "Unexpected server failure.")
+    return _error_json(request, 500, ErrorCode.INTERNAL_SERVER_ERROR, "An unexpected internal server error occurred.")
 
 
 def _stage_results_for_status(status: IncidentStatus) -> list[dict[str, Any]]:
@@ -221,7 +273,6 @@ def _stage_results_for_status(status: IncidentStatus) -> list[dict[str, Any]]:
 def _incident_summary_dto(inc: Incident, store: SqlAlchemyAuditStore, version: int = 1) -> dict[str, Any]:
     sim = store.get_simulation_run_for_incident(inc.id)
     primary = inc.blast_radius[0] if inc.blast_radius else "payments-api"
-    # Zero answer leakage: hide attributed_cause & internal scenario_id while investigating!
     expose_attr = inc.status not in {IncidentStatus.DETECTED, IncidentStatus.ATTRIBUTING}
     cause_text = (
         f"{inc.attributed_cause.get('object_kind', '')}/{inc.attributed_cause.get('object_name', '')}"
@@ -243,6 +294,7 @@ def _incident_summary_dto(inc: Incident, store: SqlAlchemyAuditStore, version: i
         "owner": "platform-sre",
         "alert_count": max(1, len(inc.blast_radius)),
         "source": os.getenv("TELEMETRY_ADAPTER", "fixture"),
+        "error_budget_consumed": inc.error_budget_consumed,
         "detected_at": "2026-12-03T20:00:00Z",
         "updated_at": utc_now_iso(),
     }
@@ -340,7 +392,6 @@ def _incident_detail_dto(inc: Incident, store: SqlAlchemyAuditStore) -> dict[str
         "verification": None,
         "agent_run_id": agent_runs[0]["id"] if agent_runs else None,
         "permitted_commands": ["attribute", "plan", "approve", "execute", "verify", "close"],
-        # Legacy compatibility fields so unit inspection remains informative without leaking secrets:
         "attributed_cause": inc.attributed_cause if expose_attr else None,
         "blast_radius": inc.blast_radius,
         "error_budget_consumed": inc.error_budget_consumed,
@@ -395,8 +446,9 @@ def create_app(
 
     app = FastAPI(
         title="CHA-BAGAN OPS AI",
-        description="Frontend-compatible Gemini API + Hybrid RAG + Native Tool Calling Incident Command API.",
+        description="Standardized /api/v1 IncidentCommand REST API with {success, data, meta, error} response envelope.",
         version="2.0.0",
+        openapi_tags=TAGS_METADATA,
         docs_url="/docs",
         redoc_url="/redoc",
         openapi_url="/openapi.json",
@@ -427,19 +479,25 @@ def create_app(
         response.headers["X-Request-Id"] = rid
         return response
 
-    @app.get("/health/live", tags=["Health"])
-    def health_live() -> dict[str, str]:
-        return {"status": "ok"}
+    @app.get("/health/live", tags=["Health"], response_model=ApiResponse[HealthDto], summary="Liveness probe")
+    def health_live(request: Request = None) -> dict[str, Any]:  # type: ignore[assignment]
+        return _ok(request, {"status": "ok"})
 
-    @app.get("/health/ready", tags=["Health"])
-    def health_ready() -> dict[str, str]:
+    @app.get(
+        "/health/ready",
+        tags=["Health"],
+        response_model=ApiResponse[HealthDto],
+        responses={503: {"model": ApiErrorResponse}},
+        summary="Readiness probe",
+    )
+    def health_ready(request: Request = None) -> dict[str, Any]:  # type: ignore[assignment]
         try:
             store.ping()
         except Exception as exc:
             raise AppApiError(ErrorCode.SERVICE_UNAVAILABLE, f"Database readiness check failed: {type(exc).__name__}") from exc
-        return {"status": "ready"}
+        return _ok(request, {"status": "ready"})
 
-    @app.get("/metrics", tags=["Health"])
+    @app.get("/metrics", tags=["Health"], summary="Prometheus metrics exposition")
     def metrics() -> PlainTextResponse:
         inc_count = len(store.list_incidents())
         runs_count = len(store.list_agent_runs(limit=100))
@@ -453,8 +511,8 @@ def create_app(
 
     v1 = APIRouter(prefix="/api/v1")
 
-    @v1.get("/services", tags=["Configuration"])
-    def list_services() -> dict[str, Any]:
+    @v1.get("/services", tags=["Configuration"], response_model=ApiResponse[list[dict[str, Any]]], summary="List services")
+    def list_services(request: Request = None) -> dict[str, Any]:  # type: ignore[assignment]
         cfg = yaml.safe_load(CONFIG_PATH.read_text(encoding="utf-8")).get("slo", {})
         edge_set = set(cfg.get("edge_path_services", []))
         all_svcs = list(cfg.get("edge_path_services", [])) + list(cfg.get("off_path_services", []))
@@ -477,10 +535,11 @@ def create_app(
             }
             for s in all_svcs
         ]
-        return {"items": items, "total": len(items), "next_cursor": None, "source": os.getenv("TELEMETRY_ADAPTER", "fixture")}
+        pag = PaginationMeta(page=1, page_size=len(items) or 1, total_items=len(items), total_pages=1, has_next=False, has_previous=False)
+        return _ok(request, items, pagination=pag)
 
-    @v1.get("/slo", tags=["Configuration"])
-    def get_slo() -> dict[str, Any]:
+    @v1.get("/slo", tags=["Configuration"], response_model=ApiResponse[list[dict[str, Any]]], summary="Get computed SLOs")
+    def get_slo(request: Request = None) -> dict[str, Any]:  # type: ignore[assignment]
         cfg = yaml.safe_load(CONFIG_PATH.read_text(encoding="utf-8"))
         slo_cfg = cfg.get("slo", {})
         objective = float(slo_cfg.get("default_objective", 0.999))
@@ -508,10 +567,11 @@ def create_app(
             }
             for s in svcs
         ]
-        return {"items": items, "total": len(items), "next_cursor": None, "source": os.getenv("TELEMETRY_ADAPTER", "fixture")}
+        pag = PaginationMeta(page=1, page_size=len(items) or 1, total_items=len(items), total_pages=1, has_next=False, has_previous=False)
+        return _ok(request, items, pagination=pag)
 
-    @v1.get("/topology", tags=["Configuration"])
-    def get_topology() -> dict[str, Any]:
+    @v1.get("/topology", tags=["Configuration"], response_model=ApiResponse[dict[str, Any]], summary="Get service topology graph")
+    def get_topology(request: Request = None) -> dict[str, Any]:  # type: ignore[assignment]
         cfg = yaml.safe_load(CONFIG_PATH.read_text(encoding="utf-8")).get("slo", {})
         edge_set = set(cfg.get("edge_path_services", []))
         svcs = list(cfg.get("edge_path_services", [])) + list(cfg.get("off_path_services", []))
@@ -530,16 +590,18 @@ def create_app(
             {"id": f"EDGE-{i}", "source": e["source"], "target": e["target"], "protocol": e["protocol"], "rps": 80.0}
             for i, e in enumerate(TOPOLOGY_EDGES, start=1)
         ]
-        return {"nodes": nodes, "edges": edges, "source": os.getenv("TELEMETRY_ADAPTER", "fixture")}
+        return _ok(request, {"nodes": nodes, "edges": edges, "source": os.getenv("TELEMETRY_ADAPTER", "fixture")})
 
-    @v1.get("/observations", tags=["Telemetry"])
+    @v1.get("/observations", tags=["Telemetry"], response_model=ApiResponse[list[dict[str, Any]]], summary="List observations")
     def list_observations(
         service: str | None = None,
         kind: str | None = None,
         run_id: str | None = None,
         limit: int = Query(default=50, ge=1, le=200),
+        request: Request = None,  # type: ignore[assignment]
     ) -> dict[str, Any]:
         raw = store.list_observations(service=service, kind=kind, run_id=run_id, phase="pre_action", limit=limit + 1)
+        has_next = len(raw) > limit
         sliced = raw[:limit]
         items = [
             {
@@ -554,20 +616,23 @@ def create_app(
             }
             for r in sliced
         ]
-        return {
-            "items": items,
-            "total": len(items),
-            "next_cursor": sliced[-1]["id"] if len(raw) > limit and sliced else None,
-            "source": os.getenv("TELEMETRY_ADAPTER", "fixture"),
-        }
+        pag = PaginationMeta(
+            page_size=limit,
+            has_next=has_next,
+            has_previous=False,
+            next_cursor=sliced[-1]["id"] if has_next and sliced else None,
+        )
+        return _ok(request, items, pagination=pag)
 
-    @v1.get("/revisions", tags=["Telemetry"])
+    @v1.get("/revisions", tags=["Telemetry"], response_model=ApiResponse[list[dict[str, Any]]], summary="List config revisions")
     def list_revisions(
         object_name: str | None = None,
         source: str | None = None,
         limit: int = Query(default=50, ge=1, le=200),
+        request: Request = None,  # type: ignore[assignment]
     ) -> dict[str, Any]:
         rows = store.list_revisions_meta(source=source, object_name=object_name, limit=limit + 1)
+        has_next = len(rows) > limit
         sliced = rows[:limit]
         items = [
             {
@@ -588,20 +653,22 @@ def create_app(
             }
             for r in sliced
         ]
-        return {
-            "items": items,
-            "total": len(items),
-            "next_cursor": sliced[-1]["id"] if len(rows) > limit and sliced else None,
-            "source": "fixture",
-        }
+        pag = PaginationMeta(
+            page_size=limit,
+            has_next=has_next,
+            has_previous=False,
+            next_cursor=sliced[-1]["id"] if has_next and sliced else None,
+        )
+        return _ok(request, items, pagination=pag)
 
-    @v1.get("/incidents", tags=["Incidents"])
+    @v1.get("/incidents", tags=["Incidents"], response_model=ApiResponse[list[dict[str, Any]]], summary="List incidents")
     def list_incidents(
         severity: str | None = None,
         status: str | None = None,
         service: str | None = None,
         page: int = Query(default=1, ge=1),
         page_size: int = Query(default=20, ge=1, le=100),
+        request: Request = None,  # type: ignore[assignment]
     ) -> dict[str, Any]:
         all_items = store.list_incidents()
         filtered = []
@@ -614,23 +681,48 @@ def create_app(
             if service and dto["primary_service"] != service:
                 continue
             filtered.append(dto)
+        total = len(filtered)
+        total_pages = max(1, ceil(total / page_size)) if total else 0
         start = (page - 1) * page_size
         sliced = filtered[start : start + page_size]
-        next_cur = str(page + 1) if (start + page_size) < len(filtered) else None
-        return {"items": sliced, "total": len(filtered), "next_cursor": next_cur, "source": os.getenv("TELEMETRY_ADAPTER", "fixture")}
+        pag = PaginationMeta(
+            page=page,
+            page_size=page_size,
+            total_items=total,
+            total_pages=total_pages,
+            has_next=page < total_pages,
+            has_previous=page > 1,
+        )
+        return _ok(request, sliced, pagination=pag)
 
-    @v1.get("/incidents/{incident_id}", tags=["Incidents"])
-    def get_incident(incident_id: str) -> dict[str, Any]:
+    @v1.get(
+        "/incidents/{incident_id}",
+        tags=["Incidents"],
+        response_model=ApiResponse[dict[str, Any]],
+        responses={404: {"model": ApiErrorResponse}},
+        summary="Get incident details",
+    )
+    def get_incident(incident_id: str, request: Request = None) -> dict[str, Any]:  # type: ignore[assignment]
         inc = store.get_incident(incident_id)
         if inc is None:
-            raise AppApiError(ErrorCode.INCIDENT_NOT_FOUND, f"Unknown incident: {incident_id}", f"Incident {incident_id} was not found.")
-        return _incident_detail_dto(inc, store)
+            raise AppApiError(ErrorCode.INCIDENT_NOT_FOUND, f"Unknown incident: {incident_id}", [{"entity": "incident", "id": incident_id}])
+        return _ok(request, _incident_detail_dto(inc, store))
 
-    @v1.patch("/incidents/{incident_id}", tags=["Incidents"])
-    def patch_incident(incident_id: str, body: IncidentPatchRequest) -> dict[str, Any]:
+    @v1.patch(
+        "/incidents/{incident_id}",
+        tags=["Incidents"],
+        response_model=ApiResponse[dict[str, Any]],
+        responses={404: {"model": ApiErrorResponse}, 409: {"model": ApiErrorResponse}},
+        summary="Update severity or request manual review",
+    )
+    def patch_incident(
+        incident_id: str,
+        body: IncidentPatchRequest,
+        request: Request = None,  # type: ignore[assignment]
+    ) -> dict[str, Any]:
         inc = store.get_incident(incident_id)
         if inc is None:
-            raise AppApiError(ErrorCode.INCIDENT_NOT_FOUND, f"Unknown incident: {incident_id}")
+            raise AppApiError(ErrorCode.INCIDENT_NOT_FOUND, f"Unknown incident: {incident_id}", [{"entity": "incident", "id": incident_id}])
         now = datetime.now(UTC)
         if body.severity is not None:
             inc.severity = body.severity
@@ -641,16 +733,26 @@ def create_app(
             try:
                 transition_incident(inc, IncidentStatus.NEEDS_REVIEW)
             except InvalidTransitionError as exc:
-                raise AppApiError(ErrorCode.INVALID_STATE_TRANSITION, str(exc)) from exc
+                raise AppApiError(ErrorCode.INVALID_STATE_TRANSITION, str(exc), [{"current_status": inc.status.value}]) from exc
             store.append_history(HistoryEvent(f"EVT-{uuid.uuid4().hex[:8]}", inc.id, "cause_declined", body.actor, now, "Moved to NEEDS_REVIEW by operator."))
         store.save_incident(inc)
-        return _incident_detail_dto(inc, store)
+        return _ok(request, _incident_detail_dto(inc, store))
 
-    @v1.post("/incidents/{incident_id}/attribution", tags=["Incidents"])
-    def post_attribution(incident_id: str, body: AttributionRequest) -> dict[str, Any]:
+    @v1.post(
+        "/incidents/{incident_id}/attribution",
+        tags=["Incidents"],
+        response_model=ApiResponse[dict[str, Any]],
+        responses={404: {"model": ApiErrorResponse}, 409: {"model": ApiErrorResponse}},
+        summary="Confirm, correct, or decline incident attribution",
+    )
+    def post_attribution(
+        incident_id: str,
+        body: AttributionRequest,
+        request: Request = None,  # type: ignore[assignment]
+    ) -> dict[str, Any]:
         inc = store.get_incident(incident_id)
         if inc is None:
-            raise AppApiError(ErrorCode.INCIDENT_NOT_FOUND, f"Unknown incident: {incident_id}")
+            raise AppApiError(ErrorCode.INCIDENT_NOT_FOUND, f"Unknown incident: {incident_id}", [{"entity": "incident", "id": incident_id}])
         now = datetime.now(UTC)
         original_cause = dict(inc.attributed_cause) if inc.attributed_cause else None
         if body.decision == "decline":
@@ -660,7 +762,7 @@ def create_app(
                 try:
                     transition_incident(inc, IncidentStatus.NEEDS_REVIEW)
                 except InvalidTransitionError as exc:
-                    raise AppApiError(ErrorCode.INVALID_STATE_TRANSITION, str(exc)) from exc
+                    raise AppApiError(ErrorCode.INVALID_STATE_TRANSITION, str(exc), [{"current_status": inc.status.value}]) from exc
             store.append_history(HistoryEvent(f"EVT-{uuid.uuid4().hex[:8]}", inc.id, "cause_declined", body.actor, now, body.rationale or "Attribution declined."))
         else:
             if not (body.object_kind and body.object_name and body.field and body.change_event):
@@ -693,10 +795,10 @@ def create_app(
                 transition_incident(inc, IncidentStatus.ATTRIBUTED)
             store.append_history(HistoryEvent(f"EVT-{uuid.uuid4().hex[:8]}", inc.id, "cause_attributed", body.actor, now, f"{body.object_kind}/{body.object_name}.{body.field} ({body.change_event})"))
         store.save_incident(inc)
-        return _incident_detail_dto(inc, store)
+        return _ok(request, _incident_detail_dto(inc, store))
 
-    @v1.get("/approvals", tags=["Incidents"])
-    def list_approvals() -> dict[str, Any]:
+    @v1.get("/approvals", tags=["Incidents"], response_model=ApiResponse[list[dict[str, Any]]], summary="List remediation approvals")
+    def list_approvals(request: Request = None) -> dict[str, Any]:  # type: ignore[assignment]
         plans = store.list_all_plans()
         items = [
             {
@@ -715,17 +817,28 @@ def create_app(
             }
             for p in plans
         ]
-        return {"items": items, "total": len(items), "next_cursor": None, "source": "live"}
+        pag = PaginationMeta(page=1, page_size=len(items) or 1, total_items=len(items), total_pages=1, has_next=False, has_previous=False)
+        return _ok(request, items, pagination=pag)
 
-    @v1.post("/incidents/{incident_id}/plans", tags=["Incidents"])
-    def create_plan(incident_id: str, body: PlanRequest) -> dict[str, Any]:
+    @v1.post(
+        "/incidents/{incident_id}/plans",
+        tags=["Incidents"],
+        response_model=ApiResponse[dict[str, Any]],
+        responses={404: {"model": ApiErrorResponse}, 409: {"model": ApiErrorResponse}},
+        summary="Propose remediation ladder plan and evaluate safety chain",
+    )
+    def create_plan(
+        incident_id: str,
+        body: PlanRequest,
+        request: Request = None,  # type: ignore[assignment]
+    ) -> dict[str, Any]:
         inc = store.get_incident(incident_id)
         if inc is None:
-            raise AppApiError(ErrorCode.INCIDENT_NOT_FOUND, f"Unknown incident: {incident_id}")
+            raise AppApiError(ErrorCode.INCIDENT_NOT_FOUND, f"Unknown incident: {incident_id}", [{"entity": "incident", "id": incident_id}])
         if inc.status == IncidentStatus.ATTRIBUTED:
             transition_incident(inc, IncidentStatus.PLANNING)
         elif inc.status != IncidentStatus.PLANNING:
-            raise AppApiError(ErrorCode.INVALID_STATE_TRANSITION, f"Cannot create plan from {inc.status.value}.")
+            raise AppApiError(ErrorCode.INVALID_STATE_TRANSITION, f"Cannot create plan from {inc.status.value}.", [{"current_status": inc.status.value}])
 
         now = datetime.now(UTC)
         sim = store.get_simulation_run_for_incident(inc.id)
@@ -766,26 +879,39 @@ def create_app(
             transition_incident(inc, IncidentStatus.EXECUTING)
             store.append_history(HistoryEvent(f"EVT-{uuid.uuid4().hex[:8]}", inc.id, "plan_proposed", body.actor, now, f"Auto-approved {body.ladder_level.value}."))
         store.save_incident(inc)
-        return {
-            "plan_id": plan.id,
-            "ladder_level": plan.ladder_level,
-            "requires_approval": plan.requires_approval,
-            "approval_state": plan.approval_state,
-            "action_digest": compute_action_digest(plan.actions, plan.ladder_level),
-            "blocking_guard": safety.blocking_guard,
-            "reason": safety.reason,
-            "incident_status": inc.status.value,
-        }
+        return _ok(
+            request,
+            {
+                "plan_id": plan.id,
+                "ladder_level": plan.ladder_level,
+                "requires_approval": plan.requires_approval,
+                "approval_state": plan.approval_state,
+                "action_digest": compute_action_digest(plan.actions, plan.ladder_level),
+                "blocking_guard": safety.blocking_guard,
+                "reason": safety.reason,
+                "incident_status": inc.status.value,
+            },
+        )
 
-    @v1.post("/incidents/{incident_id}/approvals", tags=["Incidents"])
-    def post_approval(incident_id: str, body: ApprovalRequest) -> dict[str, Any]:
+    @v1.post(
+        "/incidents/{incident_id}/approvals",
+        tags=["Incidents"],
+        response_model=ApiResponse[dict[str, Any]],
+        responses={404: {"model": ApiErrorResponse}, 409: {"model": ApiErrorResponse}},
+        summary="Approve, reject, or escalate a remediation plan",
+    )
+    def post_approval(
+        incident_id: str,
+        body: ApprovalRequest,
+        request: Request = None,  # type: ignore[assignment]
+    ) -> dict[str, Any]:
         inc = store.get_incident(incident_id)
         if inc is None:
-            raise AppApiError(ErrorCode.INCIDENT_NOT_FOUND, f"Unknown incident: {incident_id}")
+            raise AppApiError(ErrorCode.INCIDENT_NOT_FOUND, f"Unknown incident: {incident_id}", [{"entity": "incident", "id": incident_id}])
         target_plan_id = body.plan_id or body.approval_id
         plan = store.get_latest_plan(incident_id)
         if plan is None or (target_plan_id and plan.id != target_plan_id):
-            raise AppApiError(ErrorCode.APPROVAL_NOT_FOUND, f"Unknown plan/approval: {target_plan_id}")
+            raise AppApiError(ErrorCode.APPROVAL_NOT_FOUND, f"Unknown plan/approval: {target_plan_id}", [{"plan_id": target_plan_id}])
         if plan.approval_state == "ESCALATED":
             raise AppApiError(ErrorCode.POLICY_BLOCKED_CONFLICT, "Blocked controller conflict cannot be approved; use GitOps PR workflow.")
 
@@ -810,15 +936,33 @@ def create_app(
             store.save_plan(plan, approved_by=body.actor, rationale=body.rationale)
             store.append_history(HistoryEvent(f"EVT-{uuid.uuid4().hex[:8]}", inc.id, "incident_escalated", body.actor, now, body.rationale or "Escalated."))
         store.save_incident(inc)
-        return {"status": plan.approval_state.lower(), "approval_id": plan.id, "plan_id": plan.id, "approval_state": plan.approval_state, "incident_status": inc.status.value}
+        return _ok(
+            request,
+            {
+                "status": plan.approval_state.lower(),
+                "approval_id": plan.id,
+                "plan_id": plan.id,
+                "approval_state": plan.approval_state,
+                "incident_status": inc.status.value,
+            },
+        )
 
-    @v1.post("/incidents/{incident_id}/actions", tags=["Incidents"])
-    def execute_action(incident_id: str, body: ActionRequest, request: Request = None) -> dict[str, Any]:  # type: ignore[assignment]
+    @v1.post(
+        "/incidents/{incident_id}/actions",
+        tags=["Incidents"],
+        response_model=ApiResponse[dict[str, Any]],
+        responses={404: {"model": ApiErrorResponse}, 409: {"model": ApiErrorResponse}},
+        summary="Execute a DB-approved remediation action (idempotent)",
+    )
+    def execute_action(
+        incident_id: str,
+        body: ActionRequest,
+        request: Request = None,  # type: ignore[assignment]
+    ) -> dict[str, Any]:
         inc = store.get_incident(incident_id)
         if inc is None:
-            raise AppApiError(ErrorCode.INCIDENT_NOT_FOUND, f"Unknown incident: {incident_id}")
+            raise AppApiError(ErrorCode.INCIDENT_NOT_FOUND, f"Unknown incident: {incident_id}", [{"entity": "incident", "id": incident_id}])
 
-        # Scoped idempotency check (same key + digest replays; mismatched digest conflicts)
         existing = store.get_idempotency_result(body.idempotency_key)
         req_digest = compute_action_digest([{"action": body.action, "target": body.target}], body.action)
         if existing is not None:
@@ -835,9 +979,8 @@ def create_app(
                 event_id=f"EVT-{uuid.uuid4().hex[:8]}",
             )
             store.append_history(outcome.history_event)
-            return {"action_id": existing.get("action_id", "ACT-REPLAY"), "status": "replayed", "replayed": True, "result": outcome.result}
+            return _ok(request, {"action_id": existing.get("action_id", "ACT-REPLAY"), "status": "replayed", "replayed": True, "result": outcome.result})
 
-        # Check persisted kill switch & hourly action budget
         settings = store.get_platform_settings()
         if settings["kill_switch_engaged"] or settings["autonomy"] == AutonomyLevel.L0:
             raise AppApiError(ErrorCode.KILL_SWITCH_ACTIVE, "Global kill switch is engaged (autonomy L0); action execution refused.")
@@ -847,7 +990,6 @@ def create_app(
         if store.actions_in_last_hour(now) >= budget.max_actions_per_hour:
             raise AppApiError(ErrorCode.RATE_LIMIT_EXCEEDED, "Platform action budget per hour exceeded.")
 
-        # Verify persisted plan & approval (NO client body.approved shortcut!)
         plan_row = store.get_plan_row(body.plan_id) if body.plan_id else None
         if plan_row is None:
             latest = store.get_latest_plan(incident_id)
@@ -872,7 +1014,7 @@ def create_app(
         )
         if safety.escalate or (not safety.allowed and safety.blocking_guard in {"human_recency", "emergency", "self_heal_ownership"} and not is_db_approved):
             store.append_history(HistoryEvent(f"EVT-{uuid.uuid4().hex[:8]}", inc.id, "action_refused", body.actor, now, safety.reason))
-            raise AppApiError(ErrorCode.SAFETY_CHECK_FAILED, safety.reason)
+            raise AppApiError(ErrorCode.SAFETY_CHECK_FAILED, safety.reason, [{"guard": safety.blocking_guard}])
 
         if not is_db_approved and not body.dry_run:
             raise AppApiError(ErrorCode.APPROVAL_REQUIRED, "Action requires a persisted approved remediation plan.")
@@ -881,7 +1023,7 @@ def create_app(
             raise AppApiError(ErrorCode.INVALID_STATE_TRANSITION, f"Cannot execute action from status {inc.status.value}.")
 
         if body.dry_run:
-            return {"action_id": f"DRY-{uuid.uuid4().hex[:6]}", "status": "dry_run_ok", "replayed": False, "result": {"dry_run": True, "action": body.action, "target": body.target, "digest": req_digest}}
+            return _ok(request, {"action_id": f"DRY-{uuid.uuid4().hex[:6]}", "status": "dry_run_ok", "replayed": False, "result": {"dry_run": True, "action": body.action, "target": body.target, "digest": req_digest}})
 
         if inc.status != IncidentStatus.EXECUTING:
             transition_incident(inc, IncidentStatus.EXECUTING)
@@ -917,12 +1059,22 @@ def create_app(
         store.enqueue_outbox(
             f"evt_{uuid.uuid4().hex[:12]}",
             "incident.updated",
-            {"incident_id": inc.id, "status": inc.status.value, "request_id": getattr(request.state, "request_id", "req") if request else "req"},
+            {"incident_id": inc.id, "status": inc.status.value, "request_id": _request_id(request)},
         )
-        return {"action_id": act_id, "status": "executed", "replayed": False, "result": outcome.result}
+        return _ok(request, {"action_id": act_id, "status": "executed", "replayed": False, "result": outcome.result})
 
-    @v1.post("/incidents/{incident_id}/verification", tags=["Incidents"])
-    def post_verification(incident_id: str, body: VerificationRequest) -> dict[str, Any]:
+    @v1.post(
+        "/incidents/{incident_id}/verification",
+        tags=["Incidents"],
+        response_model=ApiResponse[dict[str, Any]],
+        responses={404: {"model": ApiErrorResponse}, 409: {"model": ApiErrorResponse}, 503: {"model": ApiErrorResponse}},
+        summary="Independently evaluate recovery from post-action telemetry",
+    )
+    def post_verification(
+        incident_id: str,
+        body: VerificationRequest,
+        request: Request = None,  # type: ignore[assignment]
+    ) -> dict[str, Any]:
         inc = store.get_incident(incident_id)
         if inc is None:
             raise AppApiError(ErrorCode.INCIDENT_NOT_FOUND, f"Unknown incident: {incident_id}")
@@ -932,7 +1084,6 @@ def create_app(
         sim = store.get_simulation_run_for_incident(incident_id)
         post_obs = store.list_observations(run_id=sim["id"] if sim else None, phase="post_action", limit=20)
         if not post_obs:
-            # Independent check requires post-action telemetry; fall back safely if no post-action healthy observation exists
             raise AppApiError(ErrorCode.TELEMETRY_UNAVAILABLE, "No post-action observations recorded to verify recovery.")
 
         latest = post_obs[-1]["payload"]
@@ -956,19 +1107,28 @@ def create_app(
             transition_incident(inc, next_status)
             store.save_incident(inc)
             store.append_history(HistoryEvent(f"EVT-{uuid.uuid4().hex[:8]}", inc.id, "incident_escalated" if should_escalate else "action_refused", body.actor, now, rec.summary))
-        return {
-            "recovered": recovered,
-            "cause_removed": rec.cause_removed,
-            "symptom_resolved": rec.symptom_resolved,
-            "hold_satisfied": rec.hold_satisfied,
-            "metastable_retry_storm": rec.metastable_retry_storm,
-            "proposed_next_step": rec.proposed_next_step,
-            "escalated": should_escalate,
-            "summary": rec.summary,
-            "incident_status": inc.status.value,
-        }
+        return _ok(
+            request,
+            {
+                "recovered": recovered,
+                "cause_removed": rec.cause_removed,
+                "symptom_resolved": rec.symptom_resolved,
+                "hold_satisfied": rec.hold_satisfied,
+                "metastable_retry_storm": rec.metastable_retry_storm,
+                "proposed_next_step": rec.proposed_next_step,
+                "escalated": should_escalate,
+                "summary": rec.summary,
+                "incident_status": inc.status.value,
+            },
+        )
 
-    @v1.post("/incidents/{incident_id}/closure", tags=["Incidents"])
+    @v1.post(
+        "/incidents/{incident_id}/closure",
+        tags=["Incidents"],
+        response_model=ApiResponse[dict[str, Any]],
+        responses={404: {"model": ApiErrorResponse}, 409: {"model": ApiErrorResponse}},
+        summary="Close a verified incident",
+    )
     def close(incident_id: str, body: ClosureRequest, request: Request = None) -> dict[str, Any]:  # type: ignore[assignment]
         inc = store.get_incident(incident_id)
         if inc is None:
@@ -977,16 +1137,16 @@ def create_app(
         try:
             evt = close_incident(incident=inc, verification_recorded=verified, budget_consumed=body.budget_consumed, actor=body.actor, now_utc=datetime.now(UTC), event_id=f"EVT-{uuid.uuid4().hex[:8]}")
         except ClosureRefusedError as exc:
-            raise AppApiError(ErrorCode.VERIFICATION_FAILED, str(exc)) from exc
+            raise AppApiError(ErrorCode.VERIFICATION_FAILED, str(exc), [{"required_event": "recovery_verified"}]) from exc
         except InvalidTransitionError as exc:
-            raise AppApiError(ErrorCode.INVALID_STATE_TRANSITION, str(exc)) from exc
+            raise AppApiError(ErrorCode.INVALID_STATE_TRANSITION, str(exc), [{"current_status": inc.status.value}]) from exc
         store.save_incident(inc)
         store.append_history(evt)
-        store.enqueue_outbox(f"evt_{uuid.uuid4().hex[:12]}", "incident.updated", {"incident_id": inc.id, "status": inc.status.value})
-        return {"status": inc.status.value, "error_budget_consumed": inc.error_budget_consumed}
+        store.enqueue_outbox(f"evt_{uuid.uuid4().hex[:12]}", "incident.updated", {"incident_id": inc.id, "status": inc.status.value, "request_id": _request_id(request)})
+        return _ok(request, {"status": inc.status.value, "error_budget_consumed": inc.error_budget_consumed})
 
-    @v1.post("/incidents/{incident_id}/reopen", tags=["Incidents"])
-    def reopen_incident(incident_id: str, actor: str = "sre-demo") -> dict[str, Any]:
+    @v1.post("/incidents/{incident_id}/reopen", tags=["Incidents"], response_model=ApiResponse[dict[str, Any]], summary="Reopen a resolved incident")
+    def reopen_incident(incident_id: str, actor: str = "sre-demo", request: Request = None) -> dict[str, Any]:  # type: ignore[assignment]
         inc = store.get_incident(incident_id)
         if inc is None:
             raise AppApiError(ErrorCode.INCIDENT_NOT_FOUND, f"Unknown incident: {incident_id}")
@@ -996,10 +1156,10 @@ def create_app(
             raise AppApiError(ErrorCode.INVALID_STATE_TRANSITION, str(exc)) from exc
         store.save_incident(inc)
         store.append_history(HistoryEvent(f"EVT-{uuid.uuid4().hex[:8]}", inc.id, "incident_reopened", actor, datetime.now(UTC), "Incident reopened for re-attribution."))
-        return _incident_detail_dto(inc, store)
+        return _ok(request, _incident_detail_dto(inc, store))
 
-    @v1.post("/incidents/{incident_id}/resume", tags=["Incidents"])
-    def resume_incident(incident_id: str, actor: str = "sre-demo") -> dict[str, Any]:
+    @v1.post("/incidents/{incident_id}/resume", tags=["Incidents"], response_model=ApiResponse[dict[str, Any]], summary="Resume escalated incident")
+    def resume_incident(incident_id: str, actor: str = "sre-demo", request: Request = None) -> dict[str, Any]:  # type: ignore[assignment]
         inc = store.get_incident(incident_id)
         if inc is None:
             raise AppApiError(ErrorCode.INCIDENT_NOT_FOUND, f"Unknown incident: {incident_id}")
@@ -1009,10 +1169,14 @@ def create_app(
             raise AppApiError(ErrorCode.INVALID_STATE_TRANSITION, str(exc)) from exc
         store.save_incident(inc)
         store.append_history(HistoryEvent(f"EVT-{uuid.uuid4().hex[:8]}", inc.id, "incident_resumed", actor, datetime.now(UTC), "Resumed from ESCALATED to PLANNING."))
-        return _incident_detail_dto(inc, store)
+        return _ok(request, _incident_detail_dto(inc, store))
 
-    @v1.get("/history/{entity_id}", tags=["History"])
-    def get_history(entity_id: str, limit: int = Query(default=50, ge=1, le=200)) -> dict[str, Any]:
+    @v1.get("/history/{entity_id}", tags=["History"], response_model=ApiResponse[list[dict[str, Any]]], summary="Get entity history")
+    def get_history(
+        entity_id: str,
+        limit: int = Query(default=50, ge=1, le=200),
+        request: Request = None,  # type: ignore[assignment]
+    ) -> dict[str, Any]:
         events = store.get_history(entity_id)
         sliced = events[:limit]
         items = [
@@ -1027,31 +1191,44 @@ def create_app(
             }
             for e in sliced
         ]
-        return {"items": items, "total": len(events), "next_cursor": events[limit].id if len(events) > limit else None, "source": "live"}
+        pag = PaginationMeta(
+            page_size=limit,
+            total_items=len(events),
+            has_next=len(events) > limit,
+            has_previous=False,
+            next_cursor=events[limit].id if len(events) > limit else None,
+        )
+        return _ok(request, items, pagination=pag)
 
-    @v1.get("/platform/status", tags=["Platform"])
-    def platform_status() -> dict[str, Any]:
-        return _platform_status_dto(store, app)
+    @v1.get("/platform/status", tags=["Platform"], response_model=ApiResponse[dict[str, Any]], summary="Platform health & worker status")
+    def platform_status(request: Request = None) -> dict[str, Any]:  # type: ignore[assignment]
+        return _ok(request, _platform_status_dto(store, app))
 
-    @v1.get("/alerts", tags=["Platform"])
-    def get_alerts(burn_1h: float = 0.7, burn_5m: float = 0.7, controller_reverted: bool = False) -> dict[str, Any]:
+    @v1.get("/alerts", tags=["Platform"], response_model=ApiResponse[list[dict[str, Any]]], summary="Get the 3 mandatory 14B platform alerts")
+    def get_alerts(
+        burn_1h: float = 0.7,
+        burn_5m: float = 0.7,
+        controller_reverted: bool = False,
+        request: Request = None,  # type: ignore[assignment]
+    ) -> dict[str, Any]:
         hb_age = store.get_worker_heartbeat_age_s()
         alerts = evaluate_three_alerts(burn_1h=burn_1h, burn_5m=burn_5m, burn_threshold=14.4, worker_heartbeat_age_s=hb_age, worker_stall_threshold_s=60.0, controller_reverted=controller_reverted, now_iso=utc_now_iso())
-        items = [{"id": a.id, "name": a.name, "severity": a.severity, "state": a.state, "condition": a.condition, "window": a.window, "evidence_id": a.evidence_id, "fired_at": a.fired_at} for a in alerts]
-        return {"items": items, "total": len(items), "next_cursor": None, "source": "live"}
+        items = [{"id": a.id, "name": a.name, "severity": a.severity, "state": a.state, "condition": a.condition, "recovery_condition": a.recovery_condition, "window": a.window, "evidence_id": a.evidence_id, "fired_at": a.fired_at} for a in alerts]
+        pag = PaginationMeta(page=1, page_size=len(items) or 1, total_items=len(items), total_pages=1, has_next=False, has_previous=False)
+        return _ok(request, items, pagination=pag)
 
-    @v1.get("/events", tags=["Platform"])
+    @v1.get("/events", tags=["Platform"], summary="SSE stream backed by DB outbox (supports Last-Event-ID)")
     def stream_events(last_event_id: str | None = Header(default=None, alias="Last-Event-ID")) -> StreamingResponse:
         events = store.list_outbox_events(last_event_id=last_event_id, limit=50)
         return StreamingResponse((format_sse_event(ev) for ev in events), media_type="text/event-stream")
 
-    @v1.post("/controls/kill-switch", tags=["Platform"])
-    def set_kill_switch(body: KillSwitchRequest) -> dict[str, Any]:
+    @v1.post("/controls/kill-switch", tags=["Platform"], response_model=ApiResponse[dict[str, Any]], summary="Engage or release global kill switch")
+    def set_kill_switch(body: KillSwitchRequest, request: Request = None) -> dict[str, Any]:  # type: ignore[assignment]
         store.set_kill_switch(body.engaged, actor=body.actor)
-        return _platform_status_dto(store, app)
+        return _ok(request, _platform_status_dto(store, app))
 
-    @v1.post("/controls/autonomy", tags=["Platform"])
-    def set_autonomy(body: AutonomyRequest) -> dict[str, Any]:
+    @v1.post("/controls/autonomy", tags=["Platform"], response_model=ApiResponse[dict[str, Any]], summary="Set autonomy level L0-L3")
+    def set_autonomy(body: AutonomyRequest, request: Request = None) -> dict[str, Any]:  # type: ignore[assignment]
         target_level = body.autonomy or body.level
         if target_level is None:
             raise AppApiError(ErrorCode.VALIDATION_ERROR, "Must supply 'autonomy' or 'level'.")
@@ -1059,22 +1236,27 @@ def create_app(
         if settings["kill_switch_engaged"] and target_level != AutonomyLevel.L0:
             raise AppApiError(ErrorCode.KILL_SWITCH_ACTIVE, "Cannot raise autonomy while kill switch is engaged.")
         store.set_autonomy(target_level, actor=body.actor)
-        return _platform_status_dto(store, app)
+        return _ok(request, _platform_status_dto(store, app))
 
-    @v1.get("/agent/runs", tags=["Platform"])
-    def list_agent_runs(incident_id: str | None = None, limit: int = Query(default=50, ge=1, le=100)) -> dict[str, Any]:
+    @v1.get("/agent/runs", tags=["Platform"], response_model=ApiResponse[list[dict[str, Any]]], summary="List bounded agent runs")
+    def list_agent_runs(
+        incident_id: str | None = None,
+        limit: int = Query(default=50, ge=1, le=100),
+        request: Request = None,  # type: ignore[assignment]
+    ) -> dict[str, Any]:
         items = store.list_agent_runs(incident_id=incident_id, limit=limit)
-        return {"items": items, "total": len(items), "next_cursor": None, "source": "live"}
+        pag = PaginationMeta(page=1, page_size=limit, total_items=len(items), total_pages=1, has_next=False, has_previous=False)
+        return _ok(request, items, pagination=pag)
 
-    @v1.get("/agent/runs/{agent_run_id}", tags=["Platform"])
-    def get_agent_run_detail(agent_run_id: str) -> dict[str, Any]:
+    @v1.get("/agent/runs/{agent_run_id}", tags=["Platform"], response_model=ApiResponse[dict[str, Any]], summary="Get agent run trajectory")
+    def get_agent_run_detail(agent_run_id: str, request: Request = None) -> dict[str, Any]:  # type: ignore[assignment]
         run = store.get_agent_run(agent_run_id)
         if run is None:
             raise AppApiError(ErrorCode.RESOURCE_NOT_FOUND, f"Unknown agent run: {agent_run_id}")
-        return {**run, "steps": store.list_agent_steps(agent_run_id)}
+        return _ok(request, {**run, "steps": store.list_agent_steps(agent_run_id)})
 
-    @v1.post("/agent/runs/{agent_run_id}/takeover", tags=["Platform"])
-    def takeover_agent_run(agent_run_id: str, actor: str = "sre-operator") -> dict[str, Any]:
+    @v1.post("/agent/runs/{agent_run_id}/takeover", tags=["Platform"], response_model=ApiResponse[dict[str, Any]], summary="Human operator takeover of agent run")
+    def takeover_agent_run(agent_run_id: str, actor: str = "sre-operator", request: Request = None) -> dict[str, Any]:  # type: ignore[assignment]
         run = store.get_agent_run(agent_run_id)
         if run is None:
             raise AppApiError(ErrorCode.RESOURCE_NOT_FOUND, f"Unknown agent run: {agent_run_id}")
@@ -1083,7 +1265,7 @@ def create_app(
         run["finished_at"] = datetime.now(UTC)
         store.save_agent_run(run)
         store.append_history(HistoryEvent(f"EVT-{uuid.uuid4().hex[:8]}", run["incident_id"], "human_takeover", actor, datetime.now(UTC), f"Took over agent run {agent_run_id}."))
-        return run
+        return _ok(request, run)
 
     def _run_agent_for_incident(inc: Incident, adapter: str) -> dict[str, Any]:
         settings = store.get_platform_settings()
@@ -1237,19 +1419,20 @@ def create_app(
             "steps": store.list_agent_steps(agent_run_id),
         }
 
-    @v1.post("/agent/runs", tags=["Platform"])
-    def start_agent_run(body: AgentRunRequest) -> dict[str, Any]:
+    @v1.post("/agent/runs", tags=["Platform"], response_model=ApiResponse[dict[str, Any]], summary="Run bounded agent with guardrails and trajectory")
+    def start_agent_run(body: AgentRunRequest, request: Request = None) -> dict[str, Any]:  # type: ignore[assignment]
         inc = store.get_incident(body.incident_id)
         if inc is None:
             raise AppApiError(ErrorCode.INCIDENT_NOT_FOUND, f"Unknown incident: {body.incident_id}")
-        return _run_agent_for_incident(inc, body.adapter)
+        return _ok(request, _run_agent_for_incident(inc, body.adapter))
 
-    @v1.get("/scenarios", tags=["Scenarios"])
-    def list_scenarios() -> dict[str, Any]:
-        return {"items": SCENARIO_CATALOG, "total": len(SCENARIO_CATALOG), "next_cursor": None, "source": "fixture"}
+    @v1.get("/scenarios", tags=["Scenarios"], response_model=ApiResponse[list[dict[str, Any]]], summary="List simulation scenarios A-R")
+    def list_scenarios(request: Request = None) -> dict[str, Any]:  # type: ignore[assignment]
+        pag = PaginationMeta(page=1, page_size=len(SCENARIO_CATALOG), total_items=len(SCENARIO_CATALOG), total_pages=1, has_next=False, has_previous=False)
+        return _ok(request, SCENARIO_CATALOG, pagination=pag)
 
-    @v1.post("/scenarios/{scenario_id}/runs", tags=["Scenarios"])
-    def launch_scenario_run(scenario_id: str, body: ScenarioRunRequest | None = None) -> dict[str, Any]:
+    @v1.post("/scenarios/{scenario_id}/runs", tags=["Scenarios"], response_model=ApiResponse[dict[str, Any]], summary="Start isolated simulation run")
+    def launch_scenario_run(scenario_id: str, body: ScenarioRunRequest | None = None, request: Request = None) -> dict[str, Any]:  # type: ignore[assignment]
         req_body = body or ScenarioRunRequest()
         sid = scenario_id.upper()
         if req_body.seed_incident_id:
@@ -1263,17 +1446,21 @@ def create_app(
             raise AppApiError(ErrorCode.RESOURCE_NOT_FOUND, str(exc)) from exc
         inc = store.get_incident(sim_res["incident_id"])
         agent_res = _run_agent_for_incident(inc, req_body.adapter) if (inc and req_body.auto_investigate) else None
-        return {
-            "simulation_run": {
-                "id": sim_res["simulation_run"]["id"],
-                "seed_incident_id": sim_res["simulation_run"]["seed_incident_id"],
-                "incident_id": sim_res["incident_id"],
-                "phase": sim_res["simulation_run"]["phase"],
-                "sim_clock_utc": sim_res["simulation_run"]["sim_clock_utc"].strftime("%Y-%m-%dT%H:%M:%SZ"),
+        refreshed = store.get_incident(sim_res["incident_id"]) if inc else None
+        return _ok(
+            request,
+            {
+                "simulation_run": {
+                    "id": sim_res["simulation_run"]["id"],
+                    "seed_incident_id": sim_res["simulation_run"]["seed_incident_id"],
+                    "incident_id": sim_res["incident_id"],
+                    "phase": sim_res["simulation_run"]["phase"],
+                    "sim_clock_utc": sim_res["simulation_run"]["sim_clock_utc"].strftime("%Y-%m-%dT%H:%M:%SZ"),
+                },
+                "incident": _incident_detail_dto(refreshed, store) if refreshed else None,
+                "agent_run": agent_res,
             },
-            "incident": _incident_detail_dto(store.get_incident(sim_res["incident_id"]), store) if inc else None,  # type: ignore[arg-type]
-            "agent_run": agent_res,
-        }
+        )
 
     app.include_router(v1)
     return app

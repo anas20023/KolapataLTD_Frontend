@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 from cha_bagan.adapters.api import AgentRunRequest, AutonomyRequest, KillSwitchRequest, create_app
 from cha_bagan.adapters.reasoning import FaultReplayReasoningAdapter, LlmReasoningAdapter
@@ -138,23 +139,25 @@ def test_r15_kill_switch_autonomy_switch_and_llm_fallback() -> None:
     app.state.store.save_incident(
         Incident("INC-A1", "Pool collapse", Severity.SEV_1, "142x", IncidentStatus.DETECTED)
     )
+    req = SimpleNamespace(state=SimpleNamespace(request_id="req_ag"))
 
     # Without raw observations, deterministic rules cleanly abstain (`needs_review`) instead of hallucinating!
-    _route(app, "/api/v1/controls/autonomy", "POST")(AutonomyRequest(level=AutonomyLevel.L2, actor="sre"))
-    reviewed = _route(app, "/api/v1/agent/runs", "POST")(AgentRunRequest(incident_id="INC-A1", adapter="rules"))
-    assert reviewed["status"] == "needs_review"
+    _route(app, "/api/v1/controls/autonomy", "POST")(AutonomyRequest(level=AutonomyLevel.L2, actor="sre"), req)
+    reviewed = _route(app, "/api/v1/agent/runs", "POST")(AgentRunRequest(incident_id="INC-A1", adapter="rules"), req)
+    assert reviewed["success"] is True
+    assert reviewed["data"]["status"] == "needs_review"
 
     # Kill switch drops to L0 immediately across DB settings
-    ks = _route(app, "/api/v1/controls/kill-switch", "POST")(KillSwitchRequest(engaged=True, actor="sre"))
-    assert ks["autonomy"] == "L0"
-    halted = _route(app, "/api/v1/agent/runs", "POST")(AgentRunRequest(incident_id="INC-A1", adapter="rules"))
-    assert halted["status"] == "halted"
+    ks = _route(app, "/api/v1/controls/kill-switch", "POST")(KillSwitchRequest(engaged=True, actor="sre"), req)
+    assert ks["data"]["autonomy"] == "L0"
+    halted = _route(app, "/api/v1/agent/runs", "POST")(AgentRunRequest(incident_id="INC-A1", adapter="rules"), req)
+    assert halted["data"]["status"] == "halted"
 
     # Fault adapter via API
-    _route(app, "/api/v1/controls/kill-switch", "POST")(KillSwitchRequest(engaged=False, actor="sre"))
-    _route(app, "/api/v1/controls/autonomy", "POST")(AutonomyRequest(level=AutonomyLevel.L2, actor="sre"))
-    fault_res = _route(app, "/api/v1/agent/runs", "POST")(AgentRunRequest(incident_id="INC-A1", adapter="fault"))
-    assert fault_res["status"] == "escalated"
+    _route(app, "/api/v1/controls/kill-switch", "POST")(KillSwitchRequest(engaged=False, actor="sre"), req)
+    _route(app, "/api/v1/controls/autonomy", "POST")(AutonomyRequest(level=AutonomyLevel.L2, actor="sre"), req)
+    fault_res = _route(app, "/api/v1/agent/runs", "POST")(AgentRunRequest(incident_id="INC-A1", adapter="fault"), req)
+    assert fault_res["data"]["status"] == "escalated"
 
     # Gemini fallback to deterministic rules when API key unconfigured
     llm_res = LlmReasoningAdapter(api_key="").attribute_cause({"evidence": ["MET-A4"]})
