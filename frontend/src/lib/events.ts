@@ -24,7 +24,7 @@ export function subscribeConsoleEvents(callbacks: EventStreamCallbacks): () => v
     return () => {};
   }
 
-  const sseEnabled = process.env.NEXT_PUBLIC_ENABLE_SSE === "true";
+  const sseEnabled = process.env.NEXT_PUBLIC_ENABLE_SSE !== "false";
 
   let closed = false;
   let lastEventId: string | null = null;

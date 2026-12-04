@@ -48,6 +48,9 @@ import {
   useIncidentDetailQuery,
   useIncidentPlanMutation,
   usePatchIncidentMutation,
+  useReopenIncidentMutation,
+  useResumeIncidentMutation,
+  useStartAgentRunMutation,
   useVerificationMutation,
 } from "@/features/console/queries";
 import { DataSourceBanner, SeverityBadge } from "@/features/shared/data-source-banner";
@@ -79,6 +82,9 @@ export function IncidentDetailView({ id }: { id: string }) {
   const executeMutation = useExecuteActionMutation(id);
   const verifyMutation = useVerificationMutation(id);
   const closureMutation = useClosureMutation(id);
+  const reopenMutation = useReopenIncidentMutation(id);
+  const resumeMutation = useResumeIncidentMutation(id);
+  const startAgentMutation = useStartAgentRunMutation();
 
   const [commandError, setCommandError] = useState<string | null>(null);
   const [commandSuccess, setCommandSuccess] = useState<string | null>(null);
@@ -708,17 +714,43 @@ export function IncidentDetailView({ id }: { id: string }) {
                   onClick={() =>
                     void runCommand("Execute action", () =>
                       executeMutation.mutateAsync({
-                        action: ladderLevel,
+                        action: inc.plan?.action_type ?? ladderLevel,
                         target:
-                          primaryCandidate?.target_id ?? "DestinationRule/ledger-service",
+                          inc.plan?.target_id ??
+                          primaryCandidate?.target_id ??
+                          "DestinationRule/ledger-service",
                         actor,
-                        approved: true,
+                        plan_id: inc.plan?.id ?? planIdInput,
+                        dry_run: false,
                         idempotency_key: lastIdempotencyKey,
                       })
                     )
                   }
                 >
                   Execute / Replay Action
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={executeMutation.isPending}
+                  onClick={() =>
+                    void runCommand("Dry-run action", () =>
+                      executeMutation.mutateAsync({
+                        action: inc.plan?.action_type ?? ladderLevel,
+                        target:
+                          inc.plan?.target_id ??
+                          primaryCandidate?.target_id ??
+                          "DestinationRule/ledger-service",
+                        actor,
+                        plan_id: inc.plan?.id ?? planIdInput,
+                        dry_run: true,
+                        idempotency_key: createIdempotencyKey(`dryrun:${id}`),
+                      })
+                    )
+                  }
+                >
+                  Dry Run
                 </Button>
                 <Button
                   type="button"
@@ -745,33 +777,15 @@ export function IncidentDetailView({ id }: { id: string }) {
                   size="sm"
                   disabled={verifyMutation.isPending}
                   onClick={() =>
-                    void runCommand("Verify recovery", () =>
+                    void runCommand("Evaluate verification", () =>
                       verifyMutation.mutateAsync({
-                        recovered: true,
                         actor,
                         note: verifyNote,
                       })
                     )
                   }
                 >
-                  Verify Recovered
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={verifyMutation.isPending}
-                  onClick={() =>
-                    void runCommand("Mark verification failed", () =>
-                      verifyMutation.mutateAsync({
-                        recovered: false,
-                        actor,
-                        note: verifyNote || "Symptoms persisted",
-                      })
-                    )
-                  }
-                >
-                  Fail Verification
+                  Run Verification
                 </Button>
               </div>
 
@@ -798,6 +812,48 @@ export function IncidentDetailView({ id }: { id: string }) {
                   }
                 >
                   Close Incident
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={reopenMutation.isPending || inc.status !== "RESOLVED"}
+                  onClick={() =>
+                    void runCommand("Reopen incident", () =>
+                      reopenMutation.mutateAsync(actor)
+                    )
+                  }
+                >
+                  Reopen
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={resumeMutation.isPending}
+                  onClick={() =>
+                    void runCommand("Resume incident", () =>
+                      resumeMutation.mutateAsync(actor)
+                    )
+                  }
+                >
+                  Resume
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={startAgentMutation.isPending}
+                  onClick={() =>
+                    void runCommand("Start AI investigation", () =>
+                      startAgentMutation.mutateAsync({
+                        incident_id: id,
+                        adapter: "llm",
+                      })
+                    )
+                  }
+                >
+                  Run AI Agent
                 </Button>
               </div>
             </CardContent>

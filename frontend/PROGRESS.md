@@ -188,3 +188,18 @@ Append date, changed paths, commands with exit codes, actual results and next ph
   - `npm run lint` → exit 0
   - `npm run build` → exit 0 (20/20 routes built)
 - **Next phase**: Complete `02-api-state` OpenAPI freeze & unit tests, then refine `03-overview-incidents` through `07-integration-tests`.
+
+### 2026-12-05 — P5 Backend Integration Sync
+- **Changed / added paths**:
+  - `frontend/src/lib/{backend-adapter,query-keys,events}.ts`
+  - `frontend/src/types/api.ts`
+  - `frontend/src/features/console/{queries,incident-detail-view,governance-views}.tsx`
+  - `frontend/src/components/shell/top-bar.tsx`
+  - `frontend/changelog.md`
+- **Commands & results**:
+  - `npx next typegen` → exit 0
+  - `npx tsc --noEmit` → exit 0
+  - `npm run lint` → exit 0
+  - `npm run build` → exit 0
+- **Note**: `backend/` was read-only and unmodified.
+- **Next phase**: Complete `02-api-state` OpenAPI freeze & unit tests, then refine `03-overview-incidents` through `07-integration-tests`.

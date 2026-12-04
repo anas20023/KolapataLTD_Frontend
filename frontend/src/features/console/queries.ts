@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiFetch, createIdempotencyKey, isMockModeEnabled } from "@/lib/api";
 import {
+  fetchAgentRunDetail,
   fetchAgentRuns,
   fetchAlerts,
   fetchApprovals,
@@ -17,7 +18,13 @@ import {
   fetchTopology,
 } from "@/lib/backend-adapter";
 import { queryKeys } from "@/lib/query-keys";
-import type { AutonomyLevel, PlatformStatusDto, Severity } from "@/types/api";
+import type {
+  AgentRunDto,
+  AutonomyLevel,
+  PlatformStatusDto,
+  ScenarioRunResponseDto,
+  Severity,
+} from "@/types/api";
 
 export function useServicesQuery() {
   return useQuery({
@@ -94,6 +101,81 @@ export function useAgentRunsQuery() {
   return useQuery({
     queryKey: queryKeys.agentRuns,
     queryFn: ({ signal }) => fetchAgentRuns(signal),
+  });
+}
+
+export function useAgentRunDetailQuery(agentRunId: string | null) {
+  return useQuery({
+    queryKey: queryKeys.agentRunDetail(agentRunId ?? ""),
+    queryFn: ({ signal }) => fetchAgentRunDetail(agentRunId!, signal),
+    enabled: Boolean(agentRunId),
+  });
+}
+
+export function useStartAgentRunMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { incident_id: string; adapter?: "llm" | "rules" | "fault" }) =>
+      apiFetch<AgentRunDto>("/api/v1/agent/runs", {
+        method: "POST",
+        body: {
+          incident_id: body.incident_id,
+          adapter: body.adapter ?? "llm",
+        },
+      }),
+    onSuccess: (run) => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.agentRuns });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.incidents() });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.incidentDetail(run.incident_id) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.history("all") });
+    },
+  });
+}
+
+export function useTakeoverAgentRunMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { agentRunId: string; actor: string; note?: string }) =>
+      apiFetch<AgentRunDto>(
+        `/api/v1/agent/runs/${encodeURIComponent(input.agentRunId)}/takeover`,
+        {
+          method: "POST",
+          body: { actor: input.actor, note: input.note ?? "Human operator takeover" },
+        }
+      ),
+    onSuccess: (run) => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.agentRuns });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.agentRunDetail(run.id) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.incidentDetail(run.incident_id) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.history("all") });
+    },
+  });
+}
+
+export function useRunScenarioMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: {
+      scenarioId: string;
+      adapter?: "llm" | "rules" | "fault";
+      auto_investigate?: boolean;
+    }) =>
+      apiFetch<ScenarioRunResponseDto>(
+        `/api/v1/scenarios/${encodeURIComponent(input.scenarioId)}/runs`,
+        {
+          method: "POST",
+          body: {
+            adapter: input.adapter ?? "llm",
+            auto_investigate: input.auto_investigate ?? true,
+          },
+        }
+      ),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.incidents() });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.agentRuns });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.alerts });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.history("all") });
+    },
   });
 }
 
@@ -207,6 +289,7 @@ export function useApprovalDecisionMutation() {
               }
             : {
                 plan_id: input.planId,
+                approval_id: input.approvalId,
                 decision: input.decision,
                 actor: input.actor,
                 rationale: input.rationale,
@@ -282,10 +365,11 @@ export function useExecuteActionMutation(incidentId: string) {
       action: string;
       target: string;
       actor: string;
-      approved: boolean;
+      plan_id?: string;
+      dry_run?: boolean;
       idempotency_key?: string;
     }) =>
-      apiFetch<{ replayed: boolean; result: Record<string, unknown> }>(
+      apiFetch<{ action_id?: string; status?: string; replayed: boolean; result: Record<string, unknown> }>(
         `/api/v1/incidents/${encodeURIComponent(incidentId)}/actions`,
         {
           method: "POST",
@@ -299,6 +383,7 @@ export function useExecuteActionMutation(incidentId: string) {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.incidents() });
       void queryClient.invalidateQueries({ queryKey: queryKeys.incidentDetail(incidentId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.approvals });
       void queryClient.invalidateQueries({ queryKey: queryKeys.history(incidentId) });
       void queryClient.invalidateQueries({ queryKey: queryKeys.history("all") });
     },
@@ -308,8 +393,15 @@ export function useExecuteActionMutation(incidentId: string) {
 export function useVerificationMutation(incidentId: string) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (body: { recovered: boolean; actor: string; note: string }) =>
-      apiFetch(`/api/v1/incidents/${encodeURIComponent(incidentId)}/verification`, {
+    mutationFn: (body: { actor: string; note?: string }) =>
+      apiFetch<{
+        recovered?: boolean;
+        cause_removed?: boolean;
+        symptom_resolved?: boolean;
+        hold_satisfied?: boolean;
+        summary?: string;
+        incident_status?: string;
+      }>(`/api/v1/incidents/${encodeURIComponent(incidentId)}/verification`, {
         method: "POST",
         body,
       }),
@@ -317,6 +409,41 @@ export function useVerificationMutation(incidentId: string) {
       void queryClient.invalidateQueries({ queryKey: queryKeys.incidents() });
       void queryClient.invalidateQueries({ queryKey: queryKeys.incidentDetail(incidentId) });
       void queryClient.invalidateQueries({ queryKey: queryKeys.history(incidentId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.history("all") });
+    },
+  });
+}
+
+export function useReopenIncidentMutation(incidentId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (actor: string) =>
+      apiFetch(
+        `/api/v1/incidents/${encodeURIComponent(incidentId)}/reopen?actor=${encodeURIComponent(actor)}`,
+        { method: "POST" }
+      ),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.incidents() });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.incidentDetail(incidentId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.history(incidentId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.history("all") });
+    },
+  });
+}
+
+export function useResumeIncidentMutation(incidentId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (actor: string) =>
+      apiFetch(
+        `/api/v1/incidents/${encodeURIComponent(incidentId)}/resume?actor=${encodeURIComponent(actor)}`,
+        { method: "POST" }
+      ),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.incidents() });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.incidentDetail(incidentId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.history(incidentId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.history("all") });
     },
   });
 }

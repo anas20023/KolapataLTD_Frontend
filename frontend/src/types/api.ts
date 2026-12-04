@@ -435,6 +435,37 @@ export interface PlatformStatusDto {
   updated_at: string;
 }
 
+export interface AgentRunStepDto {
+  id?: string;
+  step_index: number;
+  thought?: string | null;
+  tool_name?: string | null;
+  tool_args?: Record<string, unknown> | null;
+  tool_result?: Record<string, unknown> | string | null;
+  tokens?: number;
+  created_at?: string;
+}
+
+export interface AgentRunDetailDto extends AgentRunDto {
+  steps: AgentRunStepDto[];
+}
+
+export interface SimulationRunDto {
+  id: string;
+  scenario_id: string;
+  incident_id: string;
+  adapter: "llm" | "rules" | "fault";
+  status: string;
+  started_at?: string;
+  completed_at?: string | null;
+}
+
+export interface ScenarioRunResponseDto {
+  simulation_run: SimulationRunDto;
+  incident: IncidentDetailDto;
+  agent_run: AgentRunDto | null;
+}
+
 export interface StreamEventDto {
   id: string;
   type: "incident.updated" | "alert.updated" | "platform.updated" | "heartbeat";

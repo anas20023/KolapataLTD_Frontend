@@ -32,9 +32,11 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import {
+  useAutonomyMutation,
   useKillSwitchMutation,
   usePlatformStatusQuery,
 } from "@/features/console/queries";
+import type { AutonomyLevel } from "@/types/api";
 import { isMockModeEnabled } from "@/lib/api";
 import { authClient, useSession } from "@/lib/auth-client";
 import { subscribeConsoleEvents, type StreamConnectionState } from "@/lib/events";
@@ -69,6 +71,7 @@ export function TopBar() {
   const setMobileNavOpen = useUiStore((s) => s.setMobileNavOpen);
   const { data: platform, isError: platformError } = usePlatformStatusQuery();
   const killSwitchMutation = useKillSwitchMutation();
+  const autonomyMutation = useAutonomyMutation();
   const [streamState, setStreamState] = useState<StreamConnectionState>(
     isMockModeEnabled() ? "mock" : "offline"
   );
@@ -122,10 +125,37 @@ export function TopBar() {
         </Badge>
 
         <div className="hidden items-center gap-2 md:flex">
-          <Badge variant="secondary" className="gap-1.5 font-mono text-[11px] font-normal">
-            <Bot className="size-3" aria-hidden="true" />
-            <span>Autonomy: {autonomyLabel}</span>
-          </Badge>
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              render={
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="xs"
+                  disabled={autonomyMutation.isPending || platformError}
+                  className="gap-1.5 font-mono text-[11px] font-normal"
+                />
+              }
+            >
+              <Bot className="size-3" aria-hidden="true" />
+              <span>Autonomy: {autonomyLabel}</span>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start">
+              <DropdownMenuGroup>
+                <DropdownMenuLabel className="text-xs">Autonomy Level</DropdownMenuLabel>
+                <DropdownMenuSeparator />
+                {(["L0", "L1", "L2", "L3"] as AutonomyLevel[]).map((lvl) => (
+                  <DropdownMenuItem
+                    key={lvl}
+                    onClick={() => autonomyMutation.mutate(lvl)}
+                    className="font-mono text-xs"
+                  >
+                    {lvl} {lvl === autonomyLabel ? "✓" : ""}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
 
           <Button
             type="button"

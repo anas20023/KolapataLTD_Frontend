@@ -11,11 +11,13 @@ import {
   Clock,
   FlaskConical,
   Lock,
+  Play,
   Radio,
   ScrollText,
   Server,
   ShieldAlert,
   ShieldCheck,
+  UserCheck,
   X,
 } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -47,13 +49,17 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import {
+  useAgentRunDetailQuery,
   useAgentRunsQuery,
   useApprovalDecisionMutation,
   useApprovalsQuery,
   useHistoryQuery,
   usePlatformMetricsQuery,
   usePlatformStatusQuery,
+  useRunScenarioMutation,
   useScenariosQuery,
+  useStartAgentRunMutation,
+  useTakeoverAgentRunMutation,
 } from "@/features/console/queries";
 import { DataSourceBanner } from "@/features/shared/data-source-banner";
 import { ApiError } from "@/lib/api";
@@ -233,7 +239,19 @@ export function ApprovalsView() {
 }
 
 export function AgentRunsView() {
+  const { data: session } = useSession();
+  const actor = session?.user?.email ?? "sre-operator";
   const runsQuery = useAgentRunsQuery();
+  const startRunMutation = useStartAgentRunMutation();
+  const takeoverMutation = useTakeoverAgentRunMutation();
+
+  const [incidentIdInput, setIncidentIdInput] = useState("INC-001");
+  const [adapterInput, setAdapterInput] = useState<"llm" | "rules" | "fault">("llm");
+  const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
+  const [actionMsg, setActionMsg] = useState<string | null>(null);
+  const [actionErr, setActionErr] = useState<string | null>(null);
+
+  const runDetailQuery = useAgentRunDetailQuery(selectedRunId);
 
   if (runsQuery.isLoading) {
     return <LoadingState label="Loading agent runs..." rows={3} />;
@@ -243,15 +261,80 @@ export function AgentRunsView() {
 
   return (
     <div className="space-y-5">
-      <div>
-        <h1 className="flex items-center gap-2 text-lg font-semibold tracking-tight">
-          <Bot className="size-4 text-primary" aria-hidden="true" />
-          Agent Runs &amp; Budgets
-        </h1>
-        <p className="text-xs text-muted-foreground">
-          Bounded reasoning runs, step/tool/token budgets, and adapter fallback status
-        </p>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <h1 className="flex items-center gap-2 text-lg font-semibold tracking-tight">
+            <Bot className="size-4 text-primary" aria-hidden="true" />
+            Agent Runs &amp; Budgets
+          </h1>
+          <p className="text-xs text-muted-foreground">
+            Bounded reasoning runs, step/tool/token budgets, and adapter fallback status
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Input
+            value={incidentIdInput}
+            onChange={(e) => setIncidentIdInput(e.target.value)}
+            placeholder="Incident ID (e.g. INC-001)"
+            className="h-8 w-40 font-mono text-xs"
+            aria-label="Incident ID for agent run"
+          />
+          <Select
+            value={adapterInput}
+            onValueChange={(v) => setAdapterInput((v as "llm" | "rules" | "fault") ?? "llm")}
+          >
+            <SelectTrigger className="h-8 w-28 text-xs" aria-label="Agent adapter">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="llm">llm</SelectItem>
+              <SelectItem value="rules">rules</SelectItem>
+              <SelectItem value="fault">fault</SelectItem>
+            </SelectContent>
+          </Select>
+          <Button
+            type="button"
+            size="sm"
+            disabled={startRunMutation.isPending || !incidentIdInput.trim()}
+            onClick={() => {
+              setActionErr(null);
+              setActionMsg(null);
+              void startRunMutation
+                .mutateAsync({ incident_id: incidentIdInput.trim(), adapter: adapterInput })
+                .then((run) => {
+                  setActionMsg(`Started ${run.id} (${run.adapter}) for ${run.incident_id}.`);
+                  setSelectedRunId(run.id);
+                })
+                .catch((err) => {
+                  setActionErr(
+                    err instanceof ApiError || err instanceof Error
+                      ? err.message
+                      : "Failed to start agent run"
+                  );
+                });
+            }}
+          >
+            <Play className="size-3.5" aria-hidden="true" />
+            Start Run
+          </Button>
+        </div>
       </div>
+
+      {actionMsg ? (
+        <Alert>
+          <ShieldCheck className="size-4" aria-hidden="true" />
+          <AlertTitle>Agent run updated</AlertTitle>
+          <AlertDescription>{actionMsg}</AlertDescription>
+        </Alert>
+      ) : null}
+
+      {actionErr ? (
+        <Alert variant="destructive">
+          <AlertTriangle className="size-4" aria-hidden="true" />
+          <AlertTitle>Agent run action failed</AlertTitle>
+          <AlertDescription>{actionErr}</AlertDescription>
+        </Alert>
+      ) : null}
 
       <DataSourceBanner error={runsQuery.error} hasStaleData={items.length > 0} />
 
@@ -266,10 +349,12 @@ export function AgentRunsView() {
           {items.map((run) => (
             <Card key={run.id}>
               <CardHeader className="pb-2">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <CardTitle className="flex items-center gap-2 font-mono text-sm">
                     <Bot className="size-3.5 text-primary" aria-hidden="true" />
-                    {run.id} · {run.incident_id}
+                    <Link href={`/incidents/${run.incident_id}`} className="hover:underline">
+                      {run.id} · {run.incident_id}
+                    </Link>
                   </CardTitle>
                   <Badge variant="outline" className="font-mono text-[10px]">
                     {run.adapter} · {run.status}
@@ -315,11 +400,106 @@ export function AgentRunsView() {
                     {run.termination_reason}
                   </p>
                 ) : null}
+                <div className="flex flex-wrap items-center gap-2 border-t border-border pt-2">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() =>
+                      setSelectedRunId((prev) => (prev === run.id ? null : run.id))
+                    }
+                  >
+                    {selectedRunId === run.id ? "Hide Steps" : "Inspect Steps"}
+                  </Button>
+                  {run.status === "running" ? (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="destructive"
+                      disabled={takeoverMutation.isPending}
+                      onClick={() => {
+                        setActionErr(null);
+                        setActionMsg(null);
+                        void takeoverMutation
+                          .mutateAsync({ agentRunId: run.id, actor })
+                          .then(() => setActionMsg(`Human takeover recorded for ${run.id}.`))
+                          .catch((err) =>
+                            setActionErr(
+                              err instanceof ApiError || err instanceof Error
+                                ? err.message
+                                : "Takeover failed"
+                            )
+                          );
+                      }}
+                    >
+                      <UserCheck className="size-3" aria-hidden="true" />
+                      Takeover
+                    </Button>
+                  ) : null}
+                </div>
               </CardContent>
             </Card>
           ))}
         </div>
       )}
+
+      {selectedRunId ? (
+        <Card>
+          <CardHeader className="pb-2">
+            <div className="flex items-center justify-between">
+              <CardTitle className="font-mono text-sm">
+                Agent Trace · {selectedRunId}
+              </CardTitle>
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                onClick={() => setSelectedRunId(null)}
+              >
+                Close
+              </Button>
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-2 text-xs">
+            {runDetailQuery.isLoading ? (
+              <p className="text-muted-foreground">Loading trace steps...</p>
+            ) : runDetailQuery.error ? (
+              <p className="text-status-critical">
+                {runDetailQuery.error instanceof Error
+                  ? runDetailQuery.error.message
+                  : "Unable to load steps"}
+              </p>
+            ) : (runDetailQuery.data?.steps ?? []).length === 0 ? (
+              <p className="text-muted-foreground">No tool-calling steps recorded for this run.</p>
+            ) : (
+              (runDetailQuery.data?.steps ?? []).map((st, idx) => (
+                <div
+                  key={st.id ?? `${selectedRunId}-${idx}`}
+                  className="rounded-md border border-border bg-muted/30 p-2.5 font-mono text-[11px]"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-foreground">
+                    <span>
+                      Step {st.step_index ?? idx + 1}
+                      {st.tool_name ? ` · ${st.tool_name}` : ""}
+                    </span>
+                    {typeof st.tokens === "number" ? (
+                      <span className="text-muted-foreground">{st.tokens} tok</span>
+                    ) : null}
+                  </div>
+                  {st.thought ? (
+                    <p className="mt-1 whitespace-pre-wrap text-muted-foreground">{st.thought}</p>
+                  ) : null}
+                  {st.tool_args ? (
+                    <pre className="mt-1 overflow-x-auto text-[10px] text-muted-foreground">
+                      {JSON.stringify(st.tool_args)}
+                    </pre>
+                  ) : null}
+                </div>
+              ))
+            )}
+          </CardContent>
+        </Card>
+      ) : null}
     </div>
   );
 }
@@ -432,6 +612,14 @@ export function AuditView() {
 
 export function ScenariosView() {
   const scenariosQuery = useScenariosQuery();
+  const runScenarioMutation = useRunScenarioMutation();
+  const [adapter, setAdapter] = useState<"llm" | "rules" | "fault">("llm");
+  const [launchInfo, setLaunchInfo] = useState<{
+    simId: string;
+    incidentId: string;
+    agentRunId?: string | null;
+  } | null>(null);
+  const [launchError, setLaunchError] = useState<string | null>(null);
 
   if (scenariosQuery.isLoading) {
     return <LoadingState label="Loading scenarios..." rows={4} />;
@@ -441,15 +629,60 @@ export function ScenariosView() {
 
   return (
     <div className="space-y-5">
-      <div>
-        <h1 className="flex items-center gap-2 text-lg font-semibold tracking-tight">
-          <FlaskConical className="size-4 text-primary" aria-hidden="true" />
-          Scenario Catalog (A–R)
-        </h1>
-        <p className="text-xs text-muted-foreground">
-          Reference challenge scenarios from Part I (corrected) and Part II
-        </p>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <h1 className="flex items-center gap-2 text-lg font-semibold tracking-tight">
+            <FlaskConical className="size-4 text-primary" aria-hidden="true" />
+            Scenario Catalog (A–R)
+          </h1>
+          <p className="text-xs text-muted-foreground">
+            Reference challenge scenarios from Part I (corrected) and Part II
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <span className="text-xs text-muted-foreground">Simulation adapter:</span>
+          <Select
+            value={adapter}
+            onValueChange={(v) => setAdapter((v as "llm" | "rules" | "fault") ?? "llm")}
+          >
+            <SelectTrigger className="h-8 w-28 text-xs" aria-label="Simulation adapter">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="llm">llm</SelectItem>
+              <SelectItem value="rules">rules</SelectItem>
+              <SelectItem value="fault">fault</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
       </div>
+
+      {launchInfo ? (
+        <Alert>
+          <ShieldCheck className="size-4" aria-hidden="true" />
+          <AlertTitle>Simulation run launched ({launchInfo.simId})</AlertTitle>
+          <AlertDescription className="flex flex-wrap items-center gap-2">
+            <span>
+              Created isolated incident{" "}
+              <Link
+                href={`/incidents/${launchInfo.incidentId}`}
+                className="font-mono underline"
+              >
+                {launchInfo.incidentId}
+              </Link>
+              {launchInfo.agentRunId ? ` · Agent run ${launchInfo.agentRunId}` : ""}
+            </span>
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
+      {launchError ? (
+        <Alert variant="destructive">
+          <AlertTriangle className="size-4" aria-hidden="true" />
+          <AlertTitle>Failed to launch simulation</AlertTitle>
+          <AlertDescription>{launchError}</AlertDescription>
+        </Alert>
+      ) : null}
 
       <DataSourceBanner error={scenariosQuery.error} hasStaleData={items.length > 0} />
 
@@ -468,7 +701,7 @@ export function ScenariosView() {
           {items.map((sc) => (
             <Card key={sc.id}>
               <CardHeader className="pb-2">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <CardTitle className="font-mono text-sm">
                     Scenario {sc.id}: {sc.title}
                   </CardTitle>
@@ -477,11 +710,46 @@ export function ScenariosView() {
                   </Badge>
                 </div>
               </CardHeader>
-              <CardContent className="space-y-1.5 text-xs">
+              <CardContent className="space-y-2 text-xs">
                 <p className="text-muted-foreground">{sc.summary}</p>
                 <p className="font-mono text-[11px] text-foreground">
                   Signal: {sc.expected_signal}
                 </p>
+                <div className="pt-1">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={runScenarioMutation.isPending}
+                    onClick={() => {
+                      setLaunchError(null);
+                      setLaunchInfo(null);
+                      void runScenarioMutation
+                        .mutateAsync({
+                          scenarioId: sc.id,
+                          adapter,
+                          auto_investigate: true,
+                        })
+                        .then((res) =>
+                          setLaunchInfo({
+                            simId: res.simulation_run.id,
+                            incidentId: res.incident.id,
+                            agentRunId: res.agent_run?.id ?? null,
+                          })
+                        )
+                        .catch((err) =>
+                          setLaunchError(
+                            err instanceof ApiError || err instanceof Error
+                              ? err.message
+                              : "Simulation run failed"
+                          )
+                        );
+                    }}
+                  >
+                    <Play className="size-3" aria-hidden="true" />
+                    Launch Simulation
+                  </Button>
+                </div>
               </CardContent>
             </Card>
           ))}

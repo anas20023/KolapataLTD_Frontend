@@ -18,6 +18,7 @@ export const queryKeys = {
   topology: ["topology"] as const,
   approvals: ["approvals"] as const,
   agentRuns: ["agent", "runs"] as const,
+  agentRunDetail: (id: string) => ["agent", "runs", "detail", id] as const,
   platformStatus: ["platform", "status"] as const,
   platformMetrics: ["platform", "metrics"] as const,
   alerts: ["alerts"] as const,

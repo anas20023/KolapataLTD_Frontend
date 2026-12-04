@@ -2,6 +2,18 @@
 
 All notable modifications to `frontend/` are recorded here in reverse chronological order.
 
+## [2026-12-05] — P5 Backend Integration Sync (Unwrapped DTOs, Real Endpoints, Agent/Scenario Runs)
+- **Changed**:
+  - `frontend/src/lib/backend-adapter.ts` — Replaced legacy `{ success, data, meta }` envelope & client-side mock-normalization workarounds with direct calls to P5 backend endpoints (`/api/v1/services`, `/api/v1/slo`, `/api/v1/topology`, `/api/v1/observations`, `/api/v1/revisions`, `/api/v1/incidents` with server-side `severity`/`status`/`service`/`page`/`page_size`, `/api/v1/incidents/{id}`, `/api/v1/history/{entity_id}` including `all`, `/api/v1/platform/status`, `/api/v1/approvals`, `/api/v1/agent/runs`, `/api/v1/agent/runs/{id}`, `/api/v1/alerts`, `/api/v1/scenarios`).
+  - `frontend/src/types/api.ts` & `frontend/src/lib/query-keys.ts` — Added `AgentRunStepDto`, `AgentRunDetailDto`, `SimulationRunDto`, `ScenarioRunResponseDto`, and `agentRunDetail` query key.
+  - `frontend/src/lib/events.ts` — Enabled SSE `/api/v1/events` by default in live mode (`NEXT_PUBLIC_ENABLE_SSE !== "false"`) with automatic polling fallback on error.
+  - `frontend/src/features/console/queries.ts` — Removed obsolete `approved: true` (`/actions`) and `recovered: boolean` (`/verification`) client shortcuts; added `plan_id`/`dry_run` on action execution, `useReopenIncidentMutation`, `useResumeIncidentMutation`, `useAgentRunDetailQuery`, `useStartAgentRunMutation`, `useTakeoverAgentRunMutation`, and `useRunScenarioMutation`.
+  - `frontend/src/features/console/incident-detail-view.tsx` — Added `Dry Run` action execution, telemetry-driven `Run Verification`, and `Reopen`, `Resume`, and `Run AI Agent` lifecycle buttons.
+  - `frontend/src/features/console/governance-views.tsx` — Added `Start Run`, `Inspect Steps` trace viewer, and `Takeover` to `AgentRunsView`; added adapter selector and `Launch Simulation` to `ScenariosView`.
+  - `frontend/src/components/shell/top-bar.tsx` — Converted `Autonomy` badge into an interactive `L0`–`L3` dropdown wired to `POST /api/v1/controls/autonomy`.
+- **Verification**:
+  - `npx next typegen` (exit 0), `npx tsc --noEmit` (exit 0), `npm run lint` (exit 0), `npm run build` (exit 0, 19 static/partial + dynamic routes).
+
 ## [2026-12-04] — `API_RESPONSE_ARCHITECTURE.md` Alignment, Total Counts & 20/Page Pagination
 - **Changed**:
   - `frontend/src/lib/api.ts` — Propagates generated `X-Request-Id` header on every outgoing API request per `API_RESPONSE_ARCHITECTURE.md` §8.
