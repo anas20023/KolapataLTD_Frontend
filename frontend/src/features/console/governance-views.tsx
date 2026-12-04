@@ -357,11 +357,19 @@ export function AuditView() {
                 <TableBody>
                   {items.map((evt) => (
                     <TableRow key={evt.id}>
-                      <TableCell className="font-mono text-xs">{evt.event_type}</TableCell>
-                      <TableCell className="font-mono text-xs">{evt.entity_id}</TableCell>
-                      <TableCell className="font-mono text-xs">{evt.actor}</TableCell>
-                      <TableCell className="max-w-md text-xs">{evt.summary}</TableCell>
-                      <TableCell className="font-mono text-xs tabular-nums">
+                      <TableCell className="whitespace-nowrap font-mono text-xs">
+                        {evt.event_type}
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap font-mono text-xs">
+                        {evt.entity_id}
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap font-mono text-xs">
+                        {evt.actor}
+                      </TableCell>
+                      <TableCell className="min-w-[260px] max-w-md text-xs leading-relaxed">
+                        {evt.summary}
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap font-mono text-xs tabular-nums">
                         {formatBstDateTime(evt.timestamp)}
                       </TableCell>
                     </TableRow>

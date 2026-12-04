@@ -123,7 +123,7 @@ export function IncidentsView() {
                 <TableBody>
                   {items.map((inc) => (
                     <TableRow key={inc.id}>
-                      <TableCell className="font-mono text-xs">
+                      <TableCell className="whitespace-nowrap font-mono text-xs">
                         <Link
                           href={`/incidents/${inc.id}`}
                           className="inline-flex items-center gap-1 font-medium text-primary underline-offset-4 hover:underline"
@@ -132,35 +132,35 @@ export function IncidentsView() {
                           <ArrowUpRight className="size-3" aria-hidden="true" />
                         </Link>
                       </TableCell>
-                      <TableCell>
+                      <TableCell className="whitespace-nowrap">
                         <SeverityBadge severity={inc.severity} />
                       </TableCell>
-                      <TableCell className="font-mono text-xs">
-                        <div>{inc.primary_service}</div>
-                        <div className="text-[11px] text-muted-foreground">
+                      <TableCell className="min-w-[160px] font-mono text-xs">
+                        <div className="whitespace-nowrap">{inc.primary_service}</div>
+                        <div className="text-[11px] text-muted-foreground break-all">
                           {inc.affected_route}
                         </div>
                       </TableCell>
-                      <TableCell className="max-w-xs text-xs">
+                      <TableCell className="min-w-[240px] max-w-sm text-xs leading-relaxed">
                         {inc.cause_vs_symptom}
                       </TableCell>
-                      <TableCell>
+                      <TableCell className="whitespace-nowrap">
                         <Badge variant="outline" className="gap-1 font-mono text-[10px] tabular-nums">
                           <Bell className="size-2.5 text-muted-foreground" aria-hidden="true" />
                           {inc.alert_count}
                         </Badge>
                       </TableCell>
-                      <TableCell>
+                      <TableCell className="whitespace-nowrap">
                         <Badge variant="secondary" className="font-mono text-[10px]">
                           {inc.status}
                         </Badge>
                       </TableCell>
-                      <TableCell>
+                      <TableCell className="whitespace-nowrap">
                         <Badge variant="outline" className="font-mono text-[10px]">
                           {inc.review_status}
                         </Badge>
                       </TableCell>
-                      <TableCell className="font-mono text-xs tabular-nums">
+                      <TableCell className="whitespace-nowrap font-mono text-xs tabular-nums">
                         {formatBstDateTime(inc.updated_at)}
                       </TableCell>
                     </TableRow>

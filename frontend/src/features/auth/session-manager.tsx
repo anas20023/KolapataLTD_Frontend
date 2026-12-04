@@ -175,29 +175,31 @@ export function SessionManager() {
                     const isCurrent = item.token === currentSession?.session?.token;
                     return (
                       <TableRow key={item.id}>
-                        <TableCell className="max-w-xs">
-                          <div className="flex items-center gap-2">
-                            <Laptop className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                            <span className="truncate font-mono text-xs">
-                              {item.userAgent || "Unknown client"}
-                            </span>
-                            {isCurrent ? (
-                              <Badge variant="secondary" className="text-[10px]">
-                                Current
-                              </Badge>
-                            ) : null}
+                        <TableCell className="min-w-[220px] max-w-xs">
+                          <div className="flex min-w-0 items-start gap-2">
+                            <Laptop className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                            <div className="min-w-0 space-y-1">
+                              <p className="break-all font-mono text-xs leading-relaxed">
+                                {item.userAgent || "Unknown client"}
+                              </p>
+                              {isCurrent ? (
+                                <Badge variant="secondary" className="text-[10px]">
+                                  Current
+                                </Badge>
+                              ) : null}
+                            </div>
                           </div>
                         </TableCell>
-                        <TableCell className="font-mono text-xs tabular-nums">
+                        <TableCell className="whitespace-nowrap font-mono text-xs tabular-nums">
                           {item.ipAddress || "—"}
                         </TableCell>
-                        <TableCell className="font-mono text-xs tabular-nums">
+                        <TableCell className="whitespace-nowrap font-mono text-xs tabular-nums">
                           {formatBstDateTime(item.createdAt)}
                         </TableCell>
-                        <TableCell className="font-mono text-xs tabular-nums">
+                        <TableCell className="whitespace-nowrap font-mono text-xs tabular-nums">
                           {formatBstDateTime(item.expiresAt)}
                         </TableCell>
-                        <TableCell className="text-right">
+                        <TableCell className="whitespace-nowrap text-right">
                           <Button
                             type="button"
                             variant="ghost"

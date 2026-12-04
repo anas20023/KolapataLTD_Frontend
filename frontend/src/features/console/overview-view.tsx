@@ -255,7 +255,7 @@ export function OverviewView() {
                 <TableBody>
                   {incidents.map((inc) => (
                     <TableRow key={inc.id}>
-                      <TableCell className="font-mono text-xs">
+                      <TableCell className="whitespace-nowrap font-mono text-xs">
                         <Link
                           href={`/incidents/${inc.id}`}
                           className="inline-flex items-center gap-1 font-medium text-primary underline-offset-4 hover:underline"
@@ -264,21 +264,21 @@ export function OverviewView() {
                           <ArrowUpRight className="size-3" aria-hidden="true" />
                         </Link>
                       </TableCell>
-                      <TableCell>
+                      <TableCell className="whitespace-nowrap">
                         <SeverityBadge severity={inc.severity} />
                       </TableCell>
-                      <TableCell className="font-mono text-xs">
+                      <TableCell className="whitespace-nowrap font-mono text-xs">
                         {inc.primary_service}
                       </TableCell>
-                      <TableCell className="max-w-md truncate text-xs">
+                      <TableCell className="min-w-[240px] max-w-md text-xs leading-relaxed">
                         {inc.summary}
                       </TableCell>
-                      <TableCell>
+                      <TableCell className="whitespace-nowrap">
                         <Badge variant="secondary" className="font-mono text-[10px]">
                           {inc.status}
                         </Badge>
                       </TableCell>
-                      <TableCell>
+                      <TableCell className="whitespace-nowrap">
                         <Badge variant="outline" className="font-mono text-[10px]">
                           {inc.review_status}
                         </Badge>
