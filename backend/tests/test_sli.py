@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from cha_bagan.domain.models import RequestObservation
 from cha_bagan.domain.sli import (
@@ -21,7 +21,7 @@ def _req(
 ) -> RequestObservation:
     return RequestObservation(
         id=f"REQ-{idx:05d}",
-        timestamp=datetime(2026, 12, 3, 2, 0, 0, tzinfo=timezone.utc),
+        timestamp=datetime(2026, 12, 3, 2, 0, 0, tzinfo=UTC),
         route="/v1/payments/charge",
         service="payments-api",
         outcome=outcome,

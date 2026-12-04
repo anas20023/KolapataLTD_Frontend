@@ -16,6 +16,26 @@ All phases initially NOT STARTED.
 ## Session log
 Append date, changed paths, commands with exit codes, actual results and next phase. Do not mark PASS without a real run.
 
+### 2026-12-04 — Hosted PostgreSQL Persistence & Alembic Sync
+- **Changed / added paths**:
+  - `backend/src/cha_bagan/adapters/db.py` (`load_database_url`, `normalize_database_url`, `pool_pre_ping=True`, `ping()`)
+  - `backend/src/cha_bagan/adapters/api.py` (uses `load_database_url()`, FastAPI `lifespan` schema/seed init, DB `ping()` in `/health/ready`, removed local SQLite fallback)
+  - `backend/alembic/env.py`, `backend/alembic.ini`
+  - Removed local `backend/data/cha_bagan.db`
+- **Commands & results**:
+  - `ruff check` + `pytest backend\tests -v` → exit 0 (`30 passed`)
+  - Hosted PostgreSQL schema check + `alembic stamp 0001_initial` → exit 0 (`11` tables verified: Better Auth `user`, `session`, `account`, `verification` + 7 backend tables; `INC-001` present)
+
+### 2026-12-04 — Alembic Migrations, Full Part I API & Scenarios A–H
+- **Changed / added paths**:
+  - `backend/alembic.ini`, `backend/alembic/env.py`, `backend/alembic/versions/0001_initial_schema.py`
+  - `backend/src/cha_bagan/domain/{attribution,safety}.py`, `backend/src/cha_bagan/adapters/{db,seed,api,api_schemas}.py`
+  - `backend/tests/{test_api,test_scenarios_a_to_h}.py`, `backend/docs/postman/cha-bagan-ops-ai.postman_collection.json`
+- **Commands & results**:
+  - `alembic upgrade head` (temp SQLite) → exit 0 (`0001_initial`)
+  - `ruff check backend\src backend\tests` → exit 0
+  - `pytest backend\tests -v` → exit 0 (`30 passed`)
+
 ### 2026-12-04 — Standardized API Envelope, Error Registry & Fixture Seeder
 - **Changed / added paths**:
   - `backend/src/cha_bagan/adapters/api_schemas.py` (`ApiResponse[T]`, `ApiErrorResponse`, `ApiMeta`, `PaginationMeta`, `ErrorCode`, `AppApiError`)

@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-import os
 import uuid
-from datetime import datetime, timezone
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from math import ceil
 from pathlib import Path
 from typing import Any
@@ -23,7 +23,7 @@ from cha_bagan.adapters.api_schemas import (
     PaginationMeta,
     utc_now_iso,
 )
-from cha_bagan.adapters.db import SqlAlchemyAuditStore
+from cha_bagan.adapters.db import SqlAlchemyAuditStore, load_database_url
 from cha_bagan.adapters.seed import seed_from_fixtures
 from cha_bagan.domain.lifecycle import (
     ClosureRefusedError,
@@ -32,14 +32,23 @@ from cha_bagan.domain.lifecycle import (
     execute_idempotent_action,
     transition_incident,
 )
-from cha_bagan.domain.models import IncidentStatus
+from cha_bagan.domain.models import (
+    AutonomyLevel,
+    HistoryEvent,
+    IdempotencyClass,
+    IncidentStatus,
+    RemediationPlan,
+    Severity,
+)
+from cha_bagan.domain.safety import LadderLevel, SafetyContext, evaluate_safety_chain
 
 CONFIG_PATH = Path(__file__).resolve().parents[3] / "config" / "slo.yaml"
 
 TAGS_METADATA = [
     {"name": "Health", "description": "Liveness, readiness, and Prometheus metrics endpoints."},
     {"name": "Configuration", "description": "Service directory and externalized SLO configuration."},
-    {"name": "Incidents", "description": "IncidentCommand driving port: inspect, execute, and close incidents."},
+    {"name": "Telemetry", "description": "Stored observations and configuration revisions."},
+    {"name": "Incidents", "description": "IncidentCommand driving port: inspect, attribute, plan, approve, execute, verify, close."},
     {"name": "History", "description": "Immutable decision and audit event log."},
 ]
 
@@ -100,6 +109,50 @@ class IncidentDetailDto(IncidentSummaryDto):
     error_budget_remaining: float
 
 
+class IncidentPatchRequest(BaseModel):
+    severity: Severity | None = None
+    severity_reason: str | None = None
+    request_review: bool = False
+    actor: str = Field(..., examples=["sre-demo"])
+
+
+class AttributionRequest(BaseModel):
+    decision: str = Field(..., pattern="^(confirm|correct|decline)$", examples=["confirm"])
+    object_kind: str | None = Field(default=None, examples=["DestinationRule"])
+    object_name: str | None = Field(default=None, examples=["ledger-service"])
+    field: str | None = Field(default=None, examples=["trafficPolicy.connectionPool.tcp.maxConnections"])
+    previous_value: str | None = Field(default=None, examples=["200"])
+    current_value: str | None = Field(default=None, examples=["20"])
+    change_event: str | None = Field(default=None, examples=["a41f9c2"])
+    ruled_out: list[str] = Field(default_factory=list)
+    actor: str = Field(..., examples=["sre-demo"])
+    rationale: str = Field(default="", examples=["Verified against UO metric and span."])
+
+
+class PlanRequest(BaseModel):
+    ladder_level: LadderLevel = Field(default=LadderLevel.ROLL_BACK)
+    action: str = Field(default="roll_back", examples=["roll_back"])
+    target: str = Field(..., examples=["DestinationRule/ledger-service"])
+    idempotency_class: IdempotencyClass = Field(default=IdempotencyClass.IDEMPOTENT)
+    reversibility: str = Field(default="reversible")
+    self_heal_active: bool = Field(default=False)
+    autonomy_level: AutonomyLevel = Field(default=AutonomyLevel.L1)
+    actor: str = Field(..., examples=["platform-planner"])
+
+
+class ApprovalRequest(BaseModel):
+    plan_id: str = Field(..., examples=["PLAN-001"])
+    decision: str = Field(..., pattern="^(approve|reject|escalate)$", examples=["approve"])
+    actor: str = Field(..., examples=["sre-demo"])
+    rationale: str = Field(default="", examples=["Approved after checking diff."])
+
+
+class VerificationRequest(BaseModel):
+    recovered: bool = Field(..., examples=[True])
+    actor: str = Field(..., examples=["slo-verifier"])
+    note: str = Field(default="", examples=["Edge SLI returned to 99.95%."])
+
+
 class HistoryEventDto(BaseModel):
     id: str
     entity_id: str
@@ -115,6 +168,7 @@ class ActionRequest(BaseModel):
     actor: str = Field(..., examples=["sre-demo"])
     idempotency_key: str = Field(..., examples=["revert-ledger-maxconn-001"])
     approved: bool = Field(default=False, examples=[True])
+    self_heal_active: bool = Field(default=False)
 
 
 class ActionExecutionDto(BaseModel):
@@ -162,10 +216,18 @@ def unhandled_exception_handler(request: Request, _exc: Exception) -> JSONRespon
 
 
 def create_app(database_url: str | None = None, seed: bool = True) -> FastAPI:
-    db_url = database_url or os.getenv("DATABASE_URL", "sqlite:///./cha_bagan.db")
-    store = SqlAlchemyAuditStore(db_url)
-    if seed:
+    db_url = database_url or load_database_url()
+    is_explicit = database_url is not None
+    store = SqlAlchemyAuditStore(db_url, create_schema=is_explicit)
+    if is_explicit and seed:
         seed_from_fixtures(store)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):  # type: ignore[no-untyped-def]
+        store.ensure_schema()
+        if seed:
+            seed_from_fixtures(store)
+        yield
 
     app = FastAPI(
         title="CHA-BAGAN OPS AI",
@@ -175,6 +237,7 @@ def create_app(database_url: str | None = None, seed: bool = True) -> FastAPI:
         docs_url="/docs",
         redoc_url="/redoc",
         openapi_url="/openapi.json",
+        lifespan=lifespan,
     )
     app.state.store = store
 
@@ -191,12 +254,7 @@ def create_app(database_url: str | None = None, seed: bool = True) -> FastAPI:
         response.headers["X-Request-Id"] = rid
         return response
 
-    @app.get(
-        "/health/live",
-        tags=["Health"],
-        response_model=ApiResponse[HealthDto],
-        summary="Liveness probe",
-    )
+    @app.get("/health/live", tags=["Health"], response_model=ApiResponse[HealthDto], summary="Liveness probe")
     def health_live(request: Request = None) -> dict[str, Any]:  # type: ignore[assignment]
         return _ok(request, {"status": "ok"})
 
@@ -208,6 +266,14 @@ def create_app(database_url: str | None = None, seed: bool = True) -> FastAPI:
         summary="Readiness probe",
     )
     def health_ready(request: Request = None) -> dict[str, Any]:  # type: ignore[assignment]
+        try:
+            store.ping()
+        except Exception as exc:
+            raise AppApiError(
+                ErrorCode.SERVICE_UNAVAILABLE,
+                "Database readiness check failed.",
+                details=[{"dependency": "postgres"}],
+            ) from exc
         return _ok(request, {"status": "ready"})
 
     @app.get("/metrics", tags=["Health"], summary="Prometheus metrics exposition")
@@ -217,12 +283,7 @@ def create_app(database_url: str | None = None, seed: bool = True) -> FastAPI:
 
     v1 = APIRouter(prefix="/api/v1")
 
-    @v1.get(
-        "/services",
-        tags=["Configuration"],
-        response_model=ApiResponse[dict[str, Any]],
-        summary="List edge-path and off-path services",
-    )
+    @v1.get("/services", tags=["Configuration"], response_model=ApiResponse[dict[str, Any]], summary="List services")
     def list_services(request: Request = None) -> dict[str, Any]:  # type: ignore[assignment]
         cfg = yaml.safe_load(CONFIG_PATH.read_text(encoding="utf-8")).get("slo", {})
         return _ok(
@@ -234,21 +295,63 @@ def create_app(database_url: str | None = None, seed: bool = True) -> FastAPI:
             },
         )
 
-    @v1.get(
-        "/slo",
-        tags=["Configuration"],
-        response_model=ApiResponse[dict[str, Any]],
-        summary="Get externalized SLO and burn-rate configuration",
-    )
+    @v1.get("/slo", tags=["Configuration"], response_model=ApiResponse[dict[str, Any]], summary="Get SLO config")
     def get_slo(request: Request = None) -> dict[str, Any]:  # type: ignore[assignment]
         return _ok(request, yaml.safe_load(CONFIG_PATH.read_text(encoding="utf-8")))
 
-    @v1.get(
-        "/incidents",
-        tags=["Incidents"],
-        response_model=ApiResponse[list[IncidentSummaryDto]],
-        summary="List incidents (paginated)",
-    )
+    @v1.get("/observations", tags=["Telemetry"], response_model=ApiResponse[list[dict[str, Any]]], summary="List observations")
+    def list_observations(
+        service: str | None = None,
+        limit: int = Query(default=50, ge=1, le=200),
+        request: Request = None,  # type: ignore[assignment]
+    ) -> dict[str, Any]:
+        items = store.list_observations(service=service, limit=limit + 1)
+        has_next = len(items) > limit
+        sliced = items[:limit]
+        pagination = PaginationMeta(
+            page_size=limit,
+            has_next=has_next,
+            has_previous=False,
+            next_cursor=sliced[-1]["id"] if has_next and sliced else None,
+        )
+        return _ok(request, sliced, pagination=pagination)
+
+    @v1.get("/revisions", tags=["Telemetry"], response_model=ApiResponse[list[dict[str, Any]]], summary="List config revisions")
+    def list_revisions(
+        object_name: str | None = None,
+        limit: int = Query(default=50, ge=1, le=200),
+        request: Request = None,  # type: ignore[assignment]
+    ) -> dict[str, Any]:
+        revs = store.list_revisions(object_name=object_name, limit=limit + 1)
+        has_next = len(revs) > limit
+        sliced = revs[:limit]
+        data = [
+            {
+                "id": r.id,
+                "repository": r.repository,
+                "path": r.path,
+                "object_kind": r.object_kind,
+                "object_name": r.object_name,
+                "field": r.field_name,
+                "previous_value": r.previous_value,
+                "current_value": r.current_value,
+                "commit_sha": r.commit_sha,
+                "author": r.author,
+                "committed_at": r.committed_at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "message": r.message,
+                "is_emergency": r.is_emergency,
+            }
+            for r in sliced
+        ]
+        pagination = PaginationMeta(
+            page_size=limit,
+            has_next=has_next,
+            has_previous=False,
+            next_cursor=sliced[-1].id if has_next and sliced else None,
+        )
+        return _ok(request, data, pagination=pagination)
+
+    @v1.get("/incidents", tags=["Incidents"], response_model=ApiResponse[list[IncidentSummaryDto]], summary="List incidents")
     def list_incidents(
         page: int = Query(default=1, ge=1),
         page_size: int = Query(default=20, ge=1, le=100),
@@ -289,11 +392,7 @@ def create_app(database_url: str | None = None, seed: bool = True) -> FastAPI:
     def get_incident(incident_id: str, request: Request = None) -> dict[str, Any]:  # type: ignore[assignment]
         inc = store.get_incident(incident_id)
         if inc is None:
-            raise AppApiError(
-                ErrorCode.RESOURCE_NOT_FOUND,
-                f"Unknown incident: {incident_id}",
-                details=[{"entity": "incident", "id": incident_id}],
-            )
+            raise AppApiError(ErrorCode.RESOURCE_NOT_FOUND, f"Unknown incident: {incident_id}", [{"entity": "incident", "id": incident_id}])
         return _ok(
             request,
             {
@@ -309,12 +408,217 @@ def create_app(database_url: str | None = None, seed: bool = True) -> FastAPI:
             },
         )
 
-    @v1.get(
-        "/history/{entity_id}",
-        tags=["History"],
-        response_model=ApiResponse[list[HistoryEventDto]],
-        summary="Get decision and audit history for an entity",
+    @v1.patch(
+        "/incidents/{incident_id}",
+        tags=["Incidents"],
+        response_model=ApiResponse[IncidentDetailDto],
+        responses={404: {"model": ApiErrorResponse}, 409: {"model": ApiErrorResponse}},
+        summary="Update severity or request manual review",
     )
+    def patch_incident(
+        incident_id: str,
+        body: IncidentPatchRequest,
+        request: Request = None,  # type: ignore[assignment]
+    ) -> dict[str, Any]:
+        inc = store.get_incident(incident_id)
+        if inc is None:
+            raise AppApiError(ErrorCode.RESOURCE_NOT_FOUND, f"Unknown incident: {incident_id}", [{"entity": "incident", "id": incident_id}])
+        now = datetime.now(UTC)
+        if body.severity is not None:
+            inc.severity = body.severity
+            if body.severity_reason:
+                inc.severity_reason = body.severity_reason
+            store.append_history(HistoryEvent(f"EVT-{uuid.uuid4().hex[:8]}", inc.id, "severity_changed", body.actor, now, f"Severity set to {body.severity.value}: {inc.severity_reason}"))
+        if body.request_review and inc.status != IncidentStatus.NEEDS_REVIEW:
+            try:
+                transition_incident(inc, IncidentStatus.NEEDS_REVIEW)
+            except InvalidTransitionError as exc:
+                raise AppApiError(ErrorCode.INVALID_STATE_TRANSITION, str(exc), [{"current_status": inc.status.value}]) from exc
+            store.append_history(HistoryEvent(f"EVT-{uuid.uuid4().hex[:8]}", inc.id, "cause_declined", body.actor, now, "Moved to NEEDS_REVIEW by operator."))
+        store.save_incident(inc)
+        return get_incident(incident_id, request)
+
+    @v1.post(
+        "/incidents/{incident_id}/attribution",
+        tags=["Incidents"],
+        response_model=ApiResponse[IncidentDetailDto],
+        responses={404: {"model": ApiErrorResponse}, 409: {"model": ApiErrorResponse}},
+        summary="Confirm, correct, or decline incident attribution",
+    )
+    def post_attribution(
+        incident_id: str,
+        body: AttributionRequest,
+        request: Request = None,  # type: ignore[assignment]
+    ) -> dict[str, Any]:
+        inc = store.get_incident(incident_id)
+        if inc is None:
+            raise AppApiError(ErrorCode.RESOURCE_NOT_FOUND, f"Unknown incident: {incident_id}", [{"entity": "incident", "id": incident_id}])
+        now = datetime.now(UTC)
+        if body.decision == "decline":
+            if inc.status == IncidentStatus.DETECTED:
+                transition_incident(inc, IncidentStatus.ATTRIBUTING)
+            if inc.status != IncidentStatus.NEEDS_REVIEW:
+                try:
+                    transition_incident(inc, IncidentStatus.NEEDS_REVIEW)
+                except InvalidTransitionError as exc:
+                    raise AppApiError(ErrorCode.INVALID_STATE_TRANSITION, str(exc), [{"current_status": inc.status.value}]) from exc
+            store.append_history(HistoryEvent(f"EVT-{uuid.uuid4().hex[:8]}", inc.id, "cause_declined", body.actor, now, body.rationale or "Attribution declined."))
+        else:
+            if not (body.object_kind and body.object_name and body.field and body.change_event):
+                raise AppApiError(ErrorCode.VALIDATION_ERROR, "Confirmed attribution requires object_kind, object_name, field, and change_event.")
+            inc.attributed_cause = {
+                "object_kind": body.object_kind,
+                "object_name": body.object_name,
+                "field": body.field,
+                "previous_value": body.previous_value,
+                "current_value": body.current_value,
+                "change_event": body.change_event,
+                "ruled_out": body.ruled_out,
+            }
+            if inc.status in {IncidentStatus.DETECTED, IncidentStatus.NEEDS_REVIEW}:
+                transition_incident(inc, IncidentStatus.ATTRIBUTING)
+            if inc.status == IncidentStatus.ATTRIBUTING:
+                transition_incident(inc, IncidentStatus.ATTRIBUTED)
+            store.append_history(HistoryEvent(f"EVT-{uuid.uuid4().hex[:8]}", inc.id, "cause_attributed", body.actor, now, f"{body.object_kind}/{body.object_name}.{body.field} ({body.change_event})"))
+        store.save_incident(inc)
+        return get_incident(incident_id, request)
+
+    @v1.post(
+        "/incidents/{incident_id}/plans",
+        tags=["Incidents"],
+        response_model=ApiResponse[dict[str, Any]],
+        responses={404: {"model": ApiErrorResponse}, 409: {"model": ApiErrorResponse}},
+        summary="Propose remediation ladder plan and evaluate safety chain",
+    )
+    def create_plan(
+        incident_id: str,
+        body: PlanRequest,
+        request: Request = None,  # type: ignore[assignment]
+    ) -> dict[str, Any]:
+        inc = store.get_incident(incident_id)
+        if inc is None:
+            raise AppApiError(ErrorCode.RESOURCE_NOT_FOUND, f"Unknown incident: {incident_id}", [{"entity": "incident", "id": incident_id}])
+        if inc.status == IncidentStatus.ATTRIBUTED:
+            transition_incident(inc, IncidentStatus.PLANNING)
+        elif inc.status != IncidentStatus.PLANNING:
+            raise AppApiError(ErrorCode.INVALID_STATE_TRANSITION, f"Cannot create plan from {inc.status.value}.", [{"current_status": inc.status.value}])
+
+        now = datetime.now(UTC)
+        revs = store.list_revisions(limit=1)
+        safety = evaluate_safety_chain(
+            SafetyContext(
+                now_utc=now,
+                revision=revs[0] if revs else None,
+                self_heal_active=body.self_heal_active,
+                in_sync_window=False,
+                idempotency_class=body.idempotency_class,
+                reversible=(body.reversibility == "reversible"),
+                blast_radius_services=inc.blast_radius,
+                autonomy_level=body.autonomy_level,
+                human_approved=False,
+            )
+        )
+        plan = RemediationPlan(
+            id=f"PLAN-{uuid.uuid4().hex[:6]}",
+            incident_id=inc.id,
+            actions=[{"action": body.action, "target": body.target, "ladder_level": body.ladder_level.value}],
+            ladder_level=body.ladder_level.value,
+            idempotency_class=body.idempotency_class,
+            reversibility=body.reversibility,
+            blast_radius=inc.blast_radius,
+            requires_approval=(not safety.allowed),
+            approval_state="ESCALATED" if safety.escalate else ("PENDING" if not safety.allowed else "AUTO_APPROVED"),
+        )
+        store.save_plan(plan)
+        if safety.escalate:
+            transition_incident(inc, IncidentStatus.ESCALATED)
+            store.append_history(HistoryEvent(f"EVT-{uuid.uuid4().hex[:8]}", inc.id, "incident_escalated", body.actor, now, safety.reason))
+        elif safety.requires_approval:
+            transition_incident(inc, IncidentStatus.AWAITING_APPROVAL)
+            store.append_history(HistoryEvent(f"EVT-{uuid.uuid4().hex[:8]}", inc.id, "approval_requested", body.actor, now, safety.reason))
+        else:
+            transition_incident(inc, IncidentStatus.EXECUTING)
+            store.append_history(HistoryEvent(f"EVT-{uuid.uuid4().hex[:8]}", inc.id, "plan_proposed", body.actor, now, f"Auto-approved {body.ladder_level.value}."))
+        store.save_incident(inc)
+        return _ok(
+            request,
+            {
+                "plan_id": plan.id,
+                "ladder_level": plan.ladder_level,
+                "requires_approval": plan.requires_approval,
+                "approval_state": plan.approval_state,
+                "blocking_guard": safety.blocking_guard,
+                "reason": safety.reason,
+                "incident_status": inc.status.value,
+            },
+        )
+
+    @v1.post(
+        "/incidents/{incident_id}/approvals",
+        tags=["Incidents"],
+        response_model=ApiResponse[dict[str, Any]],
+        responses={404: {"model": ApiErrorResponse}, 409: {"model": ApiErrorResponse}},
+        summary="Approve, reject, or escalate a remediation plan",
+    )
+    def post_approval(
+        incident_id: str,
+        body: ApprovalRequest,
+        request: Request = None,  # type: ignore[assignment]
+    ) -> dict[str, Any]:
+        inc = store.get_incident(incident_id)
+        if inc is None:
+            raise AppApiError(ErrorCode.RESOURCE_NOT_FOUND, f"Unknown incident: {incident_id}", [{"entity": "incident", "id": incident_id}])
+        plan = store.get_latest_plan(incident_id)
+        if plan is None or plan.id != body.plan_id:
+            raise AppApiError(ErrorCode.RESOURCE_NOT_FOUND, f"Unknown plan: {body.plan_id}", [{"entity": "plan", "id": body.plan_id}])
+        now = datetime.now(UTC)
+        if body.decision == "approve":
+            if inc.status == IncidentStatus.AWAITING_APPROVAL:
+                transition_incident(inc, IncidentStatus.EXECUTING)
+            plan.approval_state = "APPROVED"
+            store.save_plan(plan, approved_by=body.actor, rationale=body.rationale)
+        elif body.decision == "reject":
+            if inc.status == IncidentStatus.AWAITING_APPROVAL:
+                transition_incident(inc, IncidentStatus.NEEDS_REVIEW)
+            plan.approval_state = "REJECTED"
+            store.save_plan(plan, approved_by=body.actor, rationale=body.rationale)
+            store.append_history(HistoryEvent(f"EVT-{uuid.uuid4().hex[:8]}", inc.id, "action_refused", body.actor, now, body.rationale or "Plan rejected."))
+        else:
+            if inc.status in {IncidentStatus.PLANNING, IncidentStatus.EXECUTING, IncidentStatus.VERIFYING}:
+                transition_incident(inc, IncidentStatus.ESCALATED)
+            plan.approval_state = "ESCALATED"
+            store.save_plan(plan, approved_by=body.actor, rationale=body.rationale)
+            store.append_history(HistoryEvent(f"EVT-{uuid.uuid4().hex[:8]}", inc.id, "incident_escalated", body.actor, now, body.rationale or "Escalated."))
+        store.save_incident(inc)
+        return _ok(request, {"plan_id": plan.id, "approval_state": plan.approval_state, "incident_status": inc.status.value})
+
+    @v1.post(
+        "/incidents/{incident_id}/verification",
+        tags=["Incidents"],
+        response_model=ApiResponse[dict[str, Any]],
+        responses={404: {"model": ApiErrorResponse}, 409: {"model": ApiErrorResponse}},
+        summary="Record verification result (recovered or return to planning)",
+    )
+    def post_verification(
+        incident_id: str,
+        body: VerificationRequest,
+        request: Request = None,  # type: ignore[assignment]
+    ) -> dict[str, Any]:
+        inc = store.get_incident(incident_id)
+        if inc is None:
+            raise AppApiError(ErrorCode.RESOURCE_NOT_FOUND, f"Unknown incident: {incident_id}", [{"entity": "incident", "id": incident_id}])
+        if inc.status != IncidentStatus.VERIFYING:
+            raise AppApiError(ErrorCode.INVALID_STATE_TRANSITION, f"Cannot verify from status {inc.status.value}.", [{"current_status": inc.status.value}])
+        now = datetime.now(UTC)
+        if body.recovered:
+            store.append_history(HistoryEvent(f"EVT-{uuid.uuid4().hex[:8]}", inc.id, "recovery_verified", body.actor, now, body.note or "Indicator recovered."))
+        else:
+            transition_incident(inc, IncidentStatus.PLANNING)
+            store.save_incident(inc)
+            store.append_history(HistoryEvent(f"EVT-{uuid.uuid4().hex[:8]}", inc.id, "action_refused", body.actor, now, body.note or "Verification failed; returning to PLANNING."))
+        return _ok(request, {"recovered": body.recovered, "incident_status": inc.status.value})
+
+    @v1.get("/history/{entity_id}", tags=["History"], response_model=ApiResponse[list[HistoryEventDto]], summary="Get entity history")
     def get_history(
         entity_id: str,
         limit: int = Query(default=50, ge=1, le=200),
@@ -328,7 +632,7 @@ def create_app(database_url: str | None = None, seed: bool = True) -> FastAPI:
                 "entity_id": e.entity_id,
                 "event_type": e.event_type,
                 "actor": e.actor,
-                "timestamp": e.timestamp.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "timestamp": e.timestamp.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
                 "note": e.note,
             }
             for e in sliced
@@ -355,11 +659,7 @@ def create_app(database_url: str | None = None, seed: bool = True) -> FastAPI:
     ) -> dict[str, Any]:
         inc = store.get_incident(incident_id)
         if inc is None:
-            raise AppApiError(
-                ErrorCode.RESOURCE_NOT_FOUND,
-                f"Unknown incident: {incident_id}",
-                details=[{"entity": "incident", "id": incident_id}],
-            )
+            raise AppApiError(ErrorCode.RESOURCE_NOT_FOUND, f"Unknown incident: {incident_id}", [{"entity": "incident", "id": incident_id}])
 
         existing = store.get_idempotency_result(body.idempotency_key)
         applied: dict[str, dict[str, Any]] = {}
@@ -369,27 +669,38 @@ def create_app(database_url: str | None = None, seed: bool = True) -> FastAPI:
                 incident_id=incident_id,
                 idempotency_key=body.idempotency_key,
                 actor=body.actor,
-                now_utc=datetime.now(timezone.utc),
+                now_utc=datetime.now(UTC),
                 applied_keys=applied,
-                executor=lambda: {},
+                executor=dict,
                 event_id=f"EVT-{uuid.uuid4().hex[:8]}",
             )
             store.append_history(outcome.history_event)
             return _ok(request, {"replayed": True, "result": outcome.result})
 
-        if not body.approved:
-            raise AppApiError(
-                ErrorCode.APPROVAL_REQUIRED,
-                "Action requires human approval that has not been granted.",
-                details=[{"required_role": "sre_or_platform_engineer", "incident_status": inc.status.value}],
+        now = datetime.now(UTC)
+        revs = store.list_revisions(limit=1)
+        safety = evaluate_safety_chain(
+            SafetyContext(
+                now_utc=now,
+                revision=revs[0] if revs else None,
+                self_heal_active=body.self_heal_active,
+                in_sync_window=False,
+                idempotency_class=IdempotencyClass.IDEMPOTENT,
+                reversible=True,
+                blast_radius_services=inc.blast_radius,
+                autonomy_level=AutonomyLevel.L2 if body.approved else AutonomyLevel.L1,
+                human_approved=body.approved,
             )
+        )
+        if safety.escalate or (not safety.allowed and safety.blocking_guard in {"human_recency", "emergency", "self_heal_ownership"} and not body.approved):
+            store.append_history(HistoryEvent(f"EVT-{uuid.uuid4().hex[:8]}", inc.id, "action_refused", body.actor, now, safety.reason))
+            raise AppApiError(ErrorCode.SAFETY_CHECK_FAILED, safety.reason, [{"guard": safety.blocking_guard, "incident_status": inc.status.value}])
+
+        if not body.approved:
+            raise AppApiError(ErrorCode.APPROVAL_REQUIRED, "Action requires human approval that has not been granted.", [{"required_role": "sre_or_platform_engineer", "incident_status": inc.status.value}])
 
         if inc.status not in {IncidentStatus.AWAITING_APPROVAL, IncidentStatus.PLANNING, IncidentStatus.EXECUTING}:
-            raise AppApiError(
-                ErrorCode.INVALID_STATE_TRANSITION,
-                f"Cannot execute action from status {inc.status.value}.",
-                details=[{"current_status": inc.status.value}],
-            )
+            raise AppApiError(ErrorCode.INVALID_STATE_TRANSITION, f"Cannot execute action from status {inc.status.value}.", [{"current_status": inc.status.value}])
 
         if inc.status != IncidentStatus.EXECUTING:
             transition_incident(inc, IncidentStatus.EXECUTING)
@@ -397,7 +708,7 @@ def create_app(database_url: str | None = None, seed: bool = True) -> FastAPI:
             incident_id=incident_id,
             idempotency_key=body.idempotency_key,
             actor=body.actor,
-            now_utc=datetime.now(timezone.utc),
+            now_utc=now,
             applied_keys=applied,
             executor=lambda: {"action": body.action, "target": body.target, "status": "applied"},
             event_id=f"EVT-{uuid.uuid4().hex[:8]}",
@@ -422,11 +733,7 @@ def create_app(database_url: str | None = None, seed: bool = True) -> FastAPI:
     ) -> dict[str, Any]:
         inc = store.get_incident(incident_id)
         if inc is None:
-            raise AppApiError(
-                ErrorCode.RESOURCE_NOT_FOUND,
-                f"Unknown incident: {incident_id}",
-                details=[{"entity": "incident", "id": incident_id}],
-            )
+            raise AppApiError(ErrorCode.RESOURCE_NOT_FOUND, f"Unknown incident: {incident_id}", [{"entity": "incident", "id": incident_id}])
         history = store.get_history(incident_id)
         verified = any(e.event_type == "recovery_verified" for e in history)
         try:
@@ -435,27 +742,16 @@ def create_app(database_url: str | None = None, seed: bool = True) -> FastAPI:
                 verification_recorded=verified,
                 budget_consumed=body.budget_consumed,
                 actor=body.actor,
-                now_utc=datetime.now(timezone.utc),
+                now_utc=datetime.now(UTC),
                 event_id=f"EVT-{uuid.uuid4().hex[:8]}",
             )
         except ClosureRefusedError as exc:
-            raise AppApiError(
-                ErrorCode.VERIFICATION_FAILED,
-                str(exc),
-                details=[{"required_event": "recovery_verified"}],
-            ) from exc
+            raise AppApiError(ErrorCode.VERIFICATION_FAILED, str(exc), [{"required_event": "recovery_verified"}]) from exc
         except InvalidTransitionError as exc:
-            raise AppApiError(
-                ErrorCode.INVALID_STATE_TRANSITION,
-                str(exc),
-                details=[{"current_status": inc.status.value}],
-            ) from exc
+            raise AppApiError(ErrorCode.INVALID_STATE_TRANSITION, str(exc), [{"current_status": inc.status.value}]) from exc
         store.save_incident(inc)
         store.append_history(evt)
-        return _ok(
-            request,
-            {"status": inc.status.value, "error_budget_consumed": inc.error_budget_consumed},
-        )
+        return _ok(request, {"status": inc.status.value, "error_budget_consumed": inc.error_budget_consumed})
 
     app.include_router(v1)
     return app

@@ -1,13 +1,49 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+import os
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
-from sqlalchemy import JSON, DateTime, Float, String, Text, create_engine, select
-from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
+from sqlalchemy import JSON, Boolean, DateTime, Float, String, Text, create_engine, select, text
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from cha_bagan.domain.models import HistoryEvent, Incident, IncidentStatus, Severity
+from cha_bagan.domain.models import (
+    ConfigRevision,
+    HistoryEvent,
+    IdempotencyClass,
+    Incident,
+    IncidentStatus,
+    RemediationPlan,
+    Severity,
+)
+
+ENV_PATH = Path(__file__).resolve().parents[3] / ".env"
+
+
+def normalize_database_url(url: str) -> str:
+    if url.startswith("postgres://"):
+        return "postgresql+psycopg://" + url[len("postgres://") :]
+    if url.startswith("postgresql://"):
+        return "postgresql+psycopg://" + url[len("postgresql://") :]
+    return url
+
+
+def load_database_url() -> str:
+    env_url = os.getenv("DATABASE_URL")
+    if not env_url and ENV_PATH.exists():
+        for line in ENV_PATH.read_text(encoding="utf-8").splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#") or "=" not in stripped:
+                continue
+            key, val = stripped.split("=", 1)
+            if key.strip() == "DATABASE_URL":
+                env_url = val.strip().strip("\"'")
+                break
+    if not env_url:
+        raise RuntimeError("DATABASE_URL must be set in environment or backend/.env (hosted PostgreSQL required).")
+    return normalize_database_url(env_url)
 
 
 class Base(DeclarativeBase):
@@ -45,20 +81,88 @@ class IdempotencyKeyRow(Base):
     key: Mapped[str] = mapped_column(String(128), primary_key=True)
     result: Mapped[dict[str, Any]] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+        DateTime(timezone=True), default=lambda: datetime.now(UTC)
+    )
+
+
+class ObservationRow(Base):
+    __tablename__ = "observations"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(32))
+    service: Mapped[str] = mapped_column(String(64), index=True)
+    timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON)
+
+
+class ConfigRevisionRow(Base):
+    __tablename__ = "config_revisions"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    repository: Mapped[str] = mapped_column(String(128))
+    path: Mapped[str] = mapped_column(String(256))
+    object_kind: Mapped[str] = mapped_column(String(64))
+    object_name: Mapped[str] = mapped_column(String(128), index=True)
+    field_name: Mapped[str] = mapped_column(String(256))
+    previous_value: Mapped[str] = mapped_column(String(256))
+    current_value: Mapped[str] = mapped_column(String(256))
+    commit_sha: Mapped[str] = mapped_column(String(64))
+    author: Mapped[str] = mapped_column(String(128))
+    committed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    message: Mapped[str] = mapped_column(Text)
+    is_emergency: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class RemediationPlanRow(Base):
+    __tablename__ = "remediation_plans"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    incident_id: Mapped[str] = mapped_column(String(64), index=True)
+    actions: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    ladder_level: Mapped[str] = mapped_column(String(64))
+    idempotency_class: Mapped[str] = mapped_column(String(32))
+    reversibility: Mapped[str] = mapped_column(String(64))
+    blast_radius: Mapped[list[str]] = mapped_column(JSON, default=list)
+    requires_approval: Mapped[bool] = mapped_column(Boolean)
+    approval_state: Mapped[str] = mapped_column(String(32))
+    approved_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    rationale: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class OutboxEventRow(Base):
+    __tablename__ = "outbox_events"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    event_type: Mapped[str] = mapped_column(String(64))
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON)
+    status: Mapped[str] = mapped_column(String(32), default="PENDING")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC)
     )
 
 
 class SqlAlchemyAuditStore:
-    def __init__(self, database_url: str) -> None:
+    def __init__(self, database_url: str, create_schema: bool = True) -> None:
+        normalized = normalize_database_url(database_url)
         kwargs: dict[str, Any] = {"future": True}
-        if database_url.startswith("sqlite"):
+        if normalized.startswith("sqlite"):
             kwargs["connect_args"] = {"check_same_thread": False}
-            if database_url.endswith(":memory:"):
+            if normalized.endswith(":memory:"):
                 kwargs["poolclass"] = StaticPool
-        self.engine = create_engine(database_url, **kwargs)
-        Base.metadata.create_all(self.engine)
+        else:
+            kwargs["pool_pre_ping"] = True
+        self.engine = create_engine(normalized, **kwargs)
         self._session_factory = sessionmaker(self.engine, expire_on_commit=False)
+        if create_schema:
+            self.ensure_schema()
+
+    def ensure_schema(self) -> None:
+        Base.metadata.create_all(self.engine)
+
+    def ping(self) -> bool:
+        with self.engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+        return True
 
     def save_incident(self, incident: Incident) -> None:
         with self._session_factory() as session:
@@ -140,6 +244,122 @@ class SqlAlchemyAuditStore:
             if session.get(IdempotencyKeyRow, key) is None:
                 session.add(IdempotencyKeyRow(key=key, result=result))
                 session.commit()
+
+    def save_observation(self, obs_id: str, kind: str, service: str, ts: datetime, payload: dict[str, Any]) -> None:
+        with self._session_factory() as session:
+            if session.get(ObservationRow, obs_id) is None:
+                session.add(ObservationRow(id=obs_id, kind=kind, service=service, timestamp=ts, payload=payload))
+                session.commit()
+
+    def list_observations(self, service: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+        with self._session_factory() as session:
+            stmt = select(ObservationRow)
+            if service:
+                stmt = stmt.where(ObservationRow.service == service)
+            rows = session.scalars(stmt.order_by(ObservationRow.timestamp).limit(limit)).all()
+            return [
+                {
+                    "id": r.id,
+                    "kind": r.kind,
+                    "service": r.service,
+                    "timestamp": r.timestamp.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "payload": r.payload,
+                }
+                for r in rows
+            ]
+
+    def save_revision(self, rev: ConfigRevision) -> None:
+        with self._session_factory() as session:
+            if session.get(ConfigRevisionRow, rev.id) is None:
+                session.add(
+                    ConfigRevisionRow(
+                        id=rev.id,
+                        repository=rev.repository,
+                        path=rev.path,
+                        object_kind=rev.object_kind,
+                        object_name=rev.object_name,
+                        field_name=rev.field_name,
+                        previous_value=rev.previous_value,
+                        current_value=rev.current_value,
+                        commit_sha=rev.commit_sha,
+                        author=rev.author,
+                        committed_at=rev.committed_at,
+                        message=rev.message,
+                        is_emergency=rev.is_emergency,
+                    )
+                )
+                session.commit()
+
+    def list_revisions(self, object_name: str | None = None, limit: int = 50) -> list[ConfigRevision]:
+        with self._session_factory() as session:
+            stmt = select(ConfigRevisionRow)
+            if object_name:
+                stmt = stmt.where(ConfigRevisionRow.object_name == object_name)
+            rows = session.scalars(stmt.order_by(ConfigRevisionRow.committed_at.desc()).limit(limit)).all()
+            return [
+                ConfigRevision(
+                    id=r.id,
+                    repository=r.repository,
+                    path=r.path,
+                    object_kind=r.object_kind,
+                    object_name=r.object_name,
+                    field_name=r.field_name,
+                    previous_value=r.previous_value,
+                    current_value=r.current_value,
+                    commit_sha=r.commit_sha,
+                    author=r.author,
+                    committed_at=r.committed_at.replace(tzinfo=UTC)
+                    if r.committed_at.tzinfo is None
+                    else r.committed_at,
+                    message=r.message,
+                    is_emergency=r.is_emergency,
+                )
+                for r in rows
+            ]
+
+    def save_plan(self, plan: RemediationPlan, approved_by: str | None = None, rationale: str | None = None) -> None:
+        with self._session_factory() as session:
+            row = session.get(RemediationPlanRow, plan.id)
+            if row is None:
+                row = RemediationPlanRow(
+                    id=plan.id,
+                    incident_id=plan.incident_id,
+                    actions=plan.actions,
+                    ladder_level=plan.ladder_level,
+                    idempotency_class=plan.idempotency_class.value,
+                    reversibility=plan.reversibility,
+                    blast_radius=plan.blast_radius,
+                    requires_approval=plan.requires_approval,
+                    approval_state=plan.approval_state,
+                    approved_by=approved_by,
+                    rationale=rationale,
+                )
+                session.add(row)
+            else:
+                row.actions = plan.actions
+                row.approval_state = plan.approval_state
+                row.approved_by = approved_by
+                row.rationale = rationale
+            session.commit()
+
+    def get_latest_plan(self, incident_id: str) -> RemediationPlan | None:
+        with self._session_factory() as session:
+            row = session.scalars(
+                select(RemediationPlanRow).where(RemediationPlanRow.incident_id == incident_id)
+            ).first()
+            if row is None:
+                return None
+            return RemediationPlan(
+                id=row.id,
+                incident_id=row.incident_id,
+                actions=list(row.actions or []),
+                ladder_level=row.ladder_level,
+                idempotency_class=IdempotencyClass(row.idempotency_class),
+                reversibility=row.reversibility,
+                blast_radius=list(row.blast_radius or []),
+                requires_approval=row.requires_approval,
+                approval_state=row.approval_state,
+            )
 
     @staticmethod
     def _to_incident(row: IncidentRow) -> Incident:

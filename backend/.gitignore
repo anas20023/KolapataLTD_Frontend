@@ -26,6 +26,7 @@ dist/
 build/
 *.db
 *.sqlite3
+data/
 
 # Secrets & credentials
 .env

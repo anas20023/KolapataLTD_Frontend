@@ -1,13 +1,13 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from cha_bagan.domain.models import AutonomyLevel, ConfigRevision, IdempotencyClass
 from cha_bagan.domain.safety import SafetyContext, evaluate_safety_chain
 
 
 def _rev(minutes_ago: int, message: str = "fix: pool", is_emergency: bool = False) -> ConfigRevision:
-    now = datetime(2026, 12, 3, 2, 30, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 12, 3, 2, 30, 0, tzinfo=UTC)
     return ConfigRevision(
         id="CFG-1",
         repository="infra/mesh",
@@ -26,7 +26,7 @@ def _rev(minutes_ago: int, message: str = "fix: pool", is_emergency: bool = Fals
 
 
 def test_human_recency_blocks_auto_revert() -> None:
-    now = datetime(2026, 12, 3, 2, 30, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 12, 3, 2, 30, 0, tzinfo=UTC)
     ctx = SafetyContext(
         now_utc=now,
         revision=_rev(22),
@@ -44,7 +44,7 @@ def test_human_recency_blocks_auto_revert() -> None:
 
 
 def test_self_heal_escalates() -> None:
-    now = datetime(2026, 12, 3, 2, 30, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 12, 3, 2, 30, 0, tzinfo=UTC)
     ctx = SafetyContext(
         now_utc=now,
         revision=_rev(60),
@@ -63,7 +63,7 @@ def test_self_heal_escalates() -> None:
 
 
 def test_l3_idempotent_reversible_allowed() -> None:
-    now = datetime(2026, 12, 3, 2, 30, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 12, 3, 2, 30, 0, tzinfo=UTC)
     ctx = SafetyContext(
         now_utc=now,
         revision=_rev(60),

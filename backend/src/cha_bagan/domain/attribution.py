@@ -46,11 +46,19 @@ def classify_failure_mode(
 ) -> FailureMode:
     """Classify mesh failure mode from metrics, logs, and traces without name-similarity guessing."""
     metric_names = {m.name for m in metrics if m.value > 0}
-    if "upstream_cx_overflow" in metric_names or "upstream_rq_pending_overflow" in metric_names:
+    if metric_names & {
+        "upstream_cx_overflow",
+        "upstream_rq_pending_overflow",
+        "envoy_cluster_upstream_cx_overflow",
+        "envoy_cluster_upstream_rq_pending_overflow",
+    }:
         return FailureMode.UPSTREAM_OVERFLOW
-    if "envoy_http_local_rate_limited" in metric_names:
+    if metric_names & {"envoy_http_local_rate_limited", "envoy_http_local_rate_limit_enforced"}:
         return FailureMode.RATE_LIMITED
-    if "outlier_detection.ejections_active" in metric_names:
+    if metric_names & {
+        "outlier_detection.ejections_active",
+        "envoy_cluster_outlier_detection_ejections_active",
+    }:
         return FailureMode.HOST_EJECTION
 
     for span in traces:
