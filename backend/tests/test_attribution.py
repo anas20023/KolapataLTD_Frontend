@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from cha_bagan.adapters.fixture_loader import load_scenario_fixture
@@ -32,7 +32,7 @@ def test_attribute_scenario_a_connection_pool_collapse() -> None:
 
 
 def test_classify_rate_limit_429() -> None:
-    now = datetime(2026, 12, 3, 2, 0, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 12, 3, 2, 0, 0, tzinfo=UTC)
     metrics = [MetricSeries("M1", "envoy_http_local_rate_limited", {}, now, now, 9000.0)]
     logs = [LogLine("L1", now, "gateway-edge", "WARN", "ratelimit 429", "tr-1")]
     traces = [TraceSpan("T1", "tr-1", "s1", None, "gateway-edge", "SERVER", 429, {"response_flags": "RL"})]

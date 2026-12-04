@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -9,14 +8,19 @@ from fastapi.exceptions import RequestValidationError
 
 from cha_bagan.adapters.api import (
     ActionRequest,
+    ApprovalRequest,
+    AttributionRequest,
     ClosureRequest,
+    IncidentPatchRequest,
+    PlanRequest,
+    VerificationRequest,
     app_api_error_handler,
     create_app,
     validation_error_handler,
 )
 from cha_bagan.adapters.api_schemas import AppApiError, ErrorCode
 from cha_bagan.adapters.seed import seed_from_fixtures
-from cha_bagan.domain.models import HistoryEvent, Incident, IncidentStatus, Severity
+from cha_bagan.domain.models import Incident, IncidentStatus, Severity
 
 
 def _iter_routes(routes):
@@ -59,9 +63,15 @@ def test_api_v1_swagger_envelope_and_seed() -> None:
         "/metrics",
         "/api/v1/services",
         "/api/v1/slo",
+        "/api/v1/observations",
+        "/api/v1/revisions",
         "/api/v1/incidents",
         "/api/v1/incidents/{incident_id}",
+        "/api/v1/incidents/{incident_id}/attribution",
+        "/api/v1/incidents/{incident_id}/plans",
+        "/api/v1/incidents/{incident_id}/approvals",
         "/api/v1/incidents/{incident_id}/actions",
+        "/api/v1/incidents/{incident_id}/verification",
         "/api/v1/incidents/{incident_id}/closure",
         "/api/v1/history/{entity_id}",
     ):
@@ -76,7 +86,11 @@ def test_api_v1_swagger_envelope_and_seed() -> None:
     _assert_success_envelope(incidents, "req_abc")
     assert incidents["meta"]["pagination"]["total_items"] >= 1
     assert incidents["data"][0]["id"] == "INC-001"
-    # Seed is idempotent
+
+    obs = _route(app, "/api/v1/observations")(service=None, limit=50, request=req)
+    assert len(obs["data"]) >= 1
+    revs = _route(app, "/api/v1/revisions")(object_name=None, limit=50, request=req)
+    assert len(revs["data"]) >= 1
     assert seed_from_fixtures(app.state.store) == 0
 
 
@@ -104,87 +118,97 @@ def test_api_error_envelopes_and_validation_handler() -> None:
     assert vbody["error"]["details"][0]["field"] == "query.page_size"
 
 
-def test_api_action_approval_replay_and_closure() -> None:
+def test_api_full_lifecycle_through_closure() -> None:
     app = create_app("sqlite:///:memory:", seed=False)
     app.state.store.save_incident(
         Incident(
-            id="INC-001",
+            id="INC-002",
             summary="Pool collapse",
+            severity=Severity.SEV_1,
+            severity_reason="142x burn",
+            status=IncidentStatus.DETECTED,
+            blast_radius=["payments-api"],
+        )
+    )
+    req = _fake_request("req_life")
+
+    patched = _route(app, "/api/v1/incidents/{incident_id}", "PATCH")(
+        "INC-002",
+        IncidentPatchRequest(severity=Severity.SEV_1, severity_reason="Confirmed page", actor="sre-demo"),
+        req,
+    )
+    assert patched["data"]["severity"] == "SEV-1"
+
+    attr = _route(app, "/api/v1/incidents/{incident_id}/attribution", "POST")(
+        "INC-002",
+        AttributionRequest(
+            decision="confirm",
+            object_kind="DestinationRule",
+            object_name="ledger-service",
+            field="trafficPolicy.connectionPool.tcp.maxConnections",
+            previous_value="200",
+            current_value="20",
+            change_event="a41f9c2",
+            ruled_out=["pod_crash: all ready"],
+            actor="sre-demo",
+        ),
+        req,
+    )
+    assert attr["data"]["status"] == "ATTRIBUTED"
+
+    plan = _route(app, "/api/v1/incidents/{incident_id}/plans", "POST")(
+        "INC-002",
+        PlanRequest(target="DestinationRule/ledger-service", actor="platform-planner"),
+        req,
+    )
+    plan_id = plan["data"]["plan_id"]
+    assert plan["data"]["incident_status"] == "AWAITING_APPROVAL"
+
+    approved = _route(app, "/api/v1/incidents/{incident_id}/approvals", "POST")(
+        "INC-002",
+        ApprovalRequest(plan_id=plan_id, decision="approve", actor="sre-demo"),
+        req,
+    )
+    assert approved["data"]["incident_status"] == "EXECUTING"
+
+    executed = _route(app, "/api/v1/incidents/{incident_id}/actions", "POST")(
+        "INC-002",
+        ActionRequest(action="roll_back", target="DestinationRule/ledger-service", actor="sre-demo", idempotency_key="k-life-1", approved=True),
+        req,
+    )
+    assert executed["data"]["replayed"] is False
+
+    verified = _route(app, "/api/v1/incidents/{incident_id}/verification", "POST")(
+        "INC-002",
+        VerificationRequest(recovered=True, actor="slo-verifier"),
+        req,
+    )
+    assert verified["data"]["recovered"] is True
+
+    closed = _route(app, "/api/v1/incidents/{incident_id}/closure", "POST")(
+        "INC-002",
+        ClosureRequest(actor="sre-demo", budget_consumed=0.0164),
+        req,
+    )
+    assert closed["data"]["status"] == "RESOLVED"
+
+
+def test_api_self_heal_safety_refusal() -> None:
+    app = create_app("sqlite:///:memory:", seed=False)
+    app.state.store.save_incident(
+        Incident(
+            id="INC-003",
+            summary="Self-heal conflict",
             severity=Severity.SEV_1,
             severity_reason="142x burn",
             status=IncidentStatus.AWAITING_APPROVAL,
         )
     )
-    req = _fake_request("req_act")
-    exec_ep = _route(app, "/api/v1/incidents/{incident_id}/actions", "POST")
-    close_ep = _route(app, "/api/v1/incidents/{incident_id}/closure", "POST")
-    history_ep = _route(app, "/api/v1/history/{entity_id}", "GET")
-
-    with pytest.raises(AppApiError) as unapproved:
-        exec_ep(
-            "INC-001",
-            ActionRequest(
-                action="roll_back",
-                target="DestinationRule/ledger-service",
-                actor="auto-agent",
-                idempotency_key="k-1",
-                approved=False,
-            ),
+    req = _fake_request("req_sh")
+    with pytest.raises(AppApiError) as exc:
+        _route(app, "/api/v1/incidents/{incident_id}/actions", "POST")(
+            "INC-003",
+            ActionRequest(action="roll_back", target="DestinationRule/ledger-service", actor="auto-agent", idempotency_key="k-sh", approved=False, self_heal_active=True),
             req,
         )
-    assert unapproved.value.code == ErrorCode.APPROVAL_REQUIRED
-
-    first = exec_ep(
-        "INC-001",
-        ActionRequest(
-            action="roll_back",
-            target="DestinationRule/ledger-service",
-            actor="sre-demo",
-            idempotency_key="k-1",
-            approved=True,
-        ),
-        req,
-    )
-    _assert_success_envelope(first, "req_act")
-    assert first["data"]["replayed"] is False
-
-    replay = exec_ep(
-        "INC-001",
-        ActionRequest(
-            action="roll_back",
-            target="DestinationRule/ledger-service",
-            actor="sre-demo",
-            idempotency_key="k-1",
-            approved=True,
-        ),
-        req,
-    )
-    _assert_success_envelope(replay, "req_act")
-    assert replay["data"]["replayed"] is True
-
-    with pytest.raises(AppApiError) as refused:
-        close_ep("INC-001", ClosureRequest(actor="sre-demo", budget_consumed=0.0164), req)
-    assert refused.value.code == ErrorCode.VERIFICATION_FAILED
-
-    app.state.store.append_history(
-        HistoryEvent(
-            id="EVT-VER",
-            entity_id="INC-001",
-            event_type="recovery_verified",
-            actor="verifier",
-            timestamp=datetime.now(timezone.utc),
-            note="Indicator recovered to 99.95%.",
-        )
-    )
-    closed = close_ep("INC-001", ClosureRequest(actor="sre-demo", budget_consumed=0.0164), req)
-    _assert_success_envelope(closed, "req_act")
-    assert closed["data"]["status"] == "RESOLVED"
-
-    history = history_ep("INC-001", limit=50, request=req)
-    _assert_success_envelope(history, "req_act")
-    assert [h["event_type"] for h in history["data"]] == [
-        "action_executed",
-        "action_replayed",
-        "recovery_verified",
-        "incident_resolved",
-    ]
+    assert exc.value.code == ErrorCode.SAFETY_CHECK_FAILED

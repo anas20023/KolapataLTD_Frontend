@@ -20,18 +20,64 @@
       ]
     },
     {
-      "name": "Configuration",
+      "name": "Configuration & Telemetry",
       "item": [
         { "name": "GET /api/v1/services", "request": { "method": "GET", "url": "{{baseUrl}}/api/v1/services" } },
-        { "name": "GET /api/v1/slo", "request": { "method": "GET", "url": "{{baseUrl}}/api/v1/slo" } }
+        { "name": "GET /api/v1/slo", "request": { "method": "GET", "url": "{{baseUrl}}/api/v1/slo" } },
+        { "name": "GET /api/v1/observations", "request": { "method": "GET", "url": "{{baseUrl}}/api/v1/observations?limit=50" } },
+        { "name": "GET /api/v1/revisions", "request": { "method": "GET", "url": "{{baseUrl}}/api/v1/revisions?limit=50" } }
       ]
     },
     {
-      "name": "Incidents",
+      "name": "Incidents Lifecycle",
       "item": [
         { "name": "GET /api/v1/incidents", "request": { "method": "GET", "url": "{{baseUrl}}/api/v1/incidents?page=1&page_size=20" } },
         { "name": "GET /api/v1/incidents/{incidentId}", "request": { "method": "GET", "url": "{{baseUrl}}/api/v1/incidents/{{incidentId}}" } },
-        { "name": "GET /api/v1/history/{incidentId}", "request": { "method": "GET", "url": "{{baseUrl}}/api/v1/history/{{incidentId}}?limit=50" } },
+        {
+          "name": "PATCH /api/v1/incidents/{incidentId}",
+          "request": {
+            "method": "PATCH",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"severity\": \"SEV-1\",\n  \"severity_reason\": \"Confirmed 142x short-window burn\",\n  \"actor\": \"sre-demo\"\n}" },
+            "url": "{{baseUrl}}/api/v1/incidents/{{incidentId}}"
+          }
+        },
+        {
+          "name": "POST /api/v1/incidents/{incidentId}/attribution",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"decision\": \"confirm\",\n  \"object_kind\": \"DestinationRule\",\n  \"object_name\": \"ledger-service\",\n  \"field\": \"trafficPolicy.connectionPool.tcp.maxConnections\",\n  \"previous_value\": \"200\",\n  \"current_value\": \"20\",\n  \"change_event\": \"a41f9c2\",\n  \"ruled_out\": [\"pod_crash: all replicas ready\"],\n  \"actor\": \"sre-demo\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/incidents/{{incidentId}}/attribution"
+          }
+        },
+        {
+          "name": "POST /api/v1/incidents/{incidentId}/plans",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"ladder_level\": \"roll_back\",\n  \"action\": \"roll_back\",\n  \"target\": \"DestinationRule/ledger-service\",\n  \"actor\": \"platform-planner\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/incidents/{{incidentId}}/plans"
+          }
+        },
+        {
+          "name": "POST /api/v1/incidents/{incidentId}/approvals",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"plan_id\": \"PLAN-001\",\n  \"decision\": \"approve\",\n  \"actor\": \"sre-demo\",\n  \"rationale\": \"Verified pool collapse diff\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/incidents/{{incidentId}}/approvals"
+          }
+        },
         {
           "name": "POST /api/v1/incidents/{incidentId}/actions (Approved)",
           "request": {
@@ -45,15 +91,12 @@
           }
         },
         {
-          "name": "POST /api/v1/incidents/{incidentId}/actions (Unapproved -> 409)",
+          "name": "POST /api/v1/incidents/{incidentId}/verification",
           "request": {
             "method": "POST",
             "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"action\": \"roll_back\",\n  \"target\": \"DestinationRule/ledger-service\",\n  \"actor\": \"auto-agent\",\n  \"idempotency_key\": \"revert-ledger-maxconn-002\",\n  \"approved\": false\n}"
-            },
-            "url": "{{baseUrl}}/api/v1/incidents/{{incidentId}}/actions"
+            "body": { "mode": "raw", "raw": "{\n  \"recovered\": true,\n  \"actor\": \"slo-verifier\",\n  \"note\": \"Edge SLI recovered to 99.95%.\"\n}" },
+            "url": "{{baseUrl}}/api/v1/incidents/{{incidentId}}/verification"
           }
         },
         {
@@ -61,13 +104,11 @@
           "request": {
             "method": "POST",
             "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"actor\": \"sre-demo\",\n  \"budget_consumed\": 0.0164\n}"
-            },
+            "body": { "mode": "raw", "raw": "{\n  \"actor\": \"sre-demo\",\n  \"budget_consumed\": 0.0164\n}" },
             "url": "{{baseUrl}}/api/v1/incidents/{{incidentId}}/closure"
           }
-        }
+        },
+        { "name": "GET /api/v1/history/{incidentId}", "request": { "method": "GET", "url": "{{baseUrl}}/api/v1/history/{{incidentId}}?limit=50" } }
       ]
     }
   ]

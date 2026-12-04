@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 
@@ -38,7 +38,7 @@ def test_close_refused_without_verification() -> None:
             verification_recorded=False,
             budget_consumed=0.0164,
             actor="sre-demo",
-            now_utc=datetime(2026, 12, 3, 2, 10, 0, tzinfo=timezone.utc),
+            now_utc=datetime(2026, 12, 3, 2, 10, 0, tzinfo=UTC),
             event_id="EVT-1",
         )
 
@@ -52,7 +52,7 @@ def test_duplicate_idempotency_key_one_effect_two_records() -> None:
         calls += 1
         return {"status": "rolled_back"}
 
-    now = datetime(2026, 12, 3, 2, 10, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 12, 3, 2, 10, 0, tzinfo=UTC)
     first = execute_idempotent_action(
         incident_id="INC-001",
         idempotency_key="key-1",

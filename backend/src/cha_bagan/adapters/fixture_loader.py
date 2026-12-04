@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -17,15 +17,15 @@ from cha_bagan.domain.models import (
 def _parse_iso_utc(value: str) -> datetime:
     dt = datetime.fromisoformat(value)
     if dt.tzinfo is None:
-        return dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
 
 
 class FixtureScenario:
     def __init__(self, raw: dict[str, Any]) -> None:
         self.raw = raw
         window = raw.get("window", {})
-        self.window_start = _parse_iso_utc(window["start"]) if "start" in window else datetime.now(timezone.utc)
+        self.window_start = _parse_iso_utc(window["start"]) if "start" in window else datetime.now(UTC)
         self.window_end = _parse_iso_utc(window["end"]) if "end" in window else self.window_start
         self.requests = self._parse_requests(raw.get("request_observations", {}))
         self.metrics = self._parse_metrics(raw.get("metric_series", []))

@@ -80,9 +80,10 @@ def evaluate_safety_chain(ctx: SafetyContext) -> SafetyDecision:
             reason="Controller sync window is currently active.",
         )
 
-    if ctx.idempotency_class != IdempotencyClass.IDEMPOTENT or not ctx.reversible:
-        if not ctx.human_approved:
-            return SafetyDecision(
+    if (
+        ctx.idempotency_class != IdempotencyClass.IDEMPOTENT or not ctx.reversible
+    ) and not ctx.human_approved:
+        return SafetyDecision(
                 allowed=False,
                 requires_approval=True,
                 escalate=False,
