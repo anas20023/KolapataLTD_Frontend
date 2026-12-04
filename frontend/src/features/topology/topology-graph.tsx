@@ -440,7 +440,6 @@ export function TopologyGraphView() {
               onNodeClick={(_evt, node) => setSelectedNodeId(node.id)}
               fitView
               fitViewOptions={{ padding: 0.16 }}
-              proOptions={{ hideAttribution: true }}
               nodesConnectable={false}
               elementsSelectable
             >

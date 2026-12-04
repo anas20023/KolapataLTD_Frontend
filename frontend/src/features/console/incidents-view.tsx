@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
+import { ArrowUpRight, Bell, Filter, ShieldAlert } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -43,13 +44,17 @@ export function IncidentsView() {
     <div className="space-y-5">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-lg font-semibold tracking-tight">Incidents</h1>
+          <h1 className="flex items-center gap-2 text-lg font-semibold tracking-tight">
+            <ShieldAlert className="size-4 text-primary" aria-hidden="true" />
+            Incidents
+          </h1>
           <p className="text-xs text-muted-foreground">
             Correlated incidents grouped by shared cause, with separate lifecycle and review state
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <Filter className="hidden size-3.5 text-muted-foreground sm:block" aria-hidden="true" />
           <Select value={severity} onValueChange={(v) => setSeverity(v ?? "ALL")}>
             <SelectTrigger className="h-8 w-36 text-xs" aria-label="Filter by severity">
               <SelectValue placeholder="Severity" />
@@ -121,9 +126,10 @@ export function IncidentsView() {
                       <TableCell className="font-mono text-xs">
                         <Link
                           href={`/incidents/${inc.id}`}
-                          className="text-primary underline-offset-4 hover:underline"
+                          className="inline-flex items-center gap-1 font-medium text-primary underline-offset-4 hover:underline"
                         >
                           {inc.id}
+                          <ArrowUpRight className="size-3" aria-hidden="true" />
                         </Link>
                       </TableCell>
                       <TableCell>
@@ -138,8 +144,11 @@ export function IncidentsView() {
                       <TableCell className="max-w-xs text-xs">
                         {inc.cause_vs_symptom}
                       </TableCell>
-                      <TableCell className="font-mono text-xs tabular-nums">
-                        {inc.alert_count}
+                      <TableCell>
+                        <Badge variant="outline" className="gap-1 font-mono text-[10px] tabular-nums">
+                          <Bell className="size-2.5 text-muted-foreground" aria-hidden="true" />
+                          {inc.alert_count}
+                        </Badge>
                       </TableCell>
                       <TableCell>
                         <Badge variant="secondary" className="font-mono text-[10px]">

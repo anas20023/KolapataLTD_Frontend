@@ -1,7 +1,21 @@
 "use client";
 
 import Link from "next/link";
-import { ArrowLeft } from "lucide-react";
+import {
+  Activity,
+  AlertTriangle,
+  ArrowLeft,
+  CheckCircle2,
+  Clock,
+  Gauge,
+  History,
+  LayoutList,
+  PauseCircle,
+  Search,
+  ShieldCheck,
+  SkipForward,
+  Wrench,
+} from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import {
   Card,
@@ -15,6 +29,16 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useHistoryQuery, useIncidentDetailQuery } from "@/features/console/queries";
 import { DataSourceBanner, SeverityBadge } from "@/features/shared/data-source-banner";
 import { formatBstDateTime, formatPercent } from "@/lib/format";
+import type { IncidentStageResult } from "@/types/api";
+
+function stageIcon(status: IncidentStageResult["status"]) {
+  if (status === "done") return <CheckCircle2 className="size-3.5 text-status-verified" aria-hidden="true" />;
+  if (status === "active") return <Activity className="size-3.5 text-status-info" aria-hidden="true" />;
+  if (status === "held") return <PauseCircle className="size-3.5 text-status-review" aria-hidden="true" />;
+  if (status === "failed") return <AlertTriangle className="size-3.5 text-status-critical" aria-hidden="true" />;
+  if (status === "skipped") return <SkipForward className="size-3.5 text-muted-foreground" aria-hidden="true" />;
+  return <Clock className="size-3.5 text-muted-foreground" aria-hidden="true" />;
+}
 
 export function IncidentDetailView({ id }: { id: string }) {
   const detailQuery = useIncidentDetailQuery(id);
@@ -70,7 +94,8 @@ export function IncidentDetailView({ id }: { id: string }) {
             <p className="text-sm text-foreground">{inc.summary}</p>
             <p className="text-xs text-muted-foreground">{inc.severity_reason}</p>
           </div>
-          <div className="font-mono text-xs text-muted-foreground tabular-nums">
+          <div className="inline-flex items-center gap-1 font-mono text-xs text-muted-foreground tabular-nums">
+            <Clock className="size-3" aria-hidden="true" />
             Updated {formatBstDateTime(inc.updated_at)}
           </div>
         </div>
@@ -90,10 +115,13 @@ export function IncidentDetailView({ id }: { id: string }) {
                 className="rounded-md border border-border bg-muted/30 p-2.5"
               >
                 <div className="flex items-center justify-between gap-1">
-                  <span className="text-xs font-medium">{stage.stage}</span>
-                  <Badge variant="outline" className="font-mono text-[10px]">
-                    {stage.status}
-                  </Badge>
+                  <span className="inline-flex items-center gap-1 text-xs font-medium">
+                    {stageIcon(stage.status)}
+                    {stage.stage}
+                  </span>
+                </div>
+                <div className="mt-1 font-mono text-[10px] text-muted-foreground uppercase">
+                  {stage.status}
                 </div>
                 {stage.note ? (
                   <p className="mt-1 text-[11px] text-muted-foreground">{stage.note}</p>
@@ -106,16 +134,31 @@ export function IncidentDetailView({ id }: { id: string }) {
 
       <Tabs defaultValue="overview" className="space-y-4">
         <TabsList>
-          <TabsTrigger value="overview">Overview &amp; SLO</TabsTrigger>
-          <TabsTrigger value="attribution">Attribution</TabsTrigger>
-          <TabsTrigger value="plan">Plan &amp; Actions</TabsTrigger>
-          <TabsTrigger value="history">History ({history.length})</TabsTrigger>
+          <TabsTrigger value="overview" className="gap-1.5 text-xs">
+            <LayoutList className="size-3.5" aria-hidden="true" />
+            Overview &amp; SLO
+          </TabsTrigger>
+          <TabsTrigger value="attribution" className="gap-1.5 text-xs">
+            <Search className="size-3.5" aria-hidden="true" />
+            Attribution
+          </TabsTrigger>
+          <TabsTrigger value="plan" className="gap-1.5 text-xs">
+            <Wrench className="size-3.5" aria-hidden="true" />
+            Plan &amp; Actions
+          </TabsTrigger>
+          <TabsTrigger value="history" className="gap-1.5 text-xs">
+            <History className="size-3.5" aria-hidden="true" />
+            History ({history.length})
+          </TabsTrigger>
         </TabsList>
 
         <TabsContent value="overview" className="grid gap-4 md:grid-cols-2">
           <Card>
             <CardHeader>
-              <CardTitle className="text-sm">Impact &amp; Retry Amplification</CardTitle>
+              <CardTitle className="flex items-center gap-2 text-sm">
+                <Activity className="size-4 text-primary" aria-hidden="true" />
+                Impact &amp; Retry Amplification
+              </CardTitle>
             </CardHeader>
             <CardContent className="space-y-2 text-xs">
               <div className="flex justify-between">
@@ -147,7 +190,10 @@ export function IncidentDetailView({ id }: { id: string }) {
 
           <Card>
             <CardHeader>
-              <CardTitle className="text-sm">SLO &amp; Exclusions</CardTitle>
+              <CardTitle className="flex items-center gap-2 text-sm">
+                <Gauge className="size-4 text-primary" aria-hidden="true" />
+                SLO &amp; Exclusions
+              </CardTitle>
             </CardHeader>
             <CardContent className="space-y-2 text-xs">
               <div className="flex justify-between">
@@ -226,7 +272,8 @@ export function IncidentDetailView({ id }: { id: string }) {
           {inc.plan ? (
             <Card>
               <CardHeader>
-                <CardTitle className="font-mono text-sm">
+                <CardTitle className="flex items-center gap-2 font-mono text-sm">
+                  <ShieldCheck className="size-4 text-primary" aria-hidden="true" />
                   {inc.plan.id} ({inc.plan.action_type} → {inc.plan.target_id})
                 </CardTitle>
                 <CardDescription className="text-xs">

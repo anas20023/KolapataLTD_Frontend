@@ -1,4 +1,10 @@
-import { AlertTriangle, Database, Radio } from "lucide-react";
+import {
+  AlertOctagon,
+  AlertTriangle,
+  Database,
+  Info,
+  Radio,
+} from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { ApiError, isMockModeEnabled } from "@/lib/api";
@@ -29,7 +35,7 @@ export function DataSourceBanner({
     return (
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-status-info/30 bg-status-info/5 px-3 py-2 text-xs">
         <div className="flex items-center gap-2">
-          <Database className="size-3.5 text-status-info" aria-hidden="true" />
+          <Database className="size-3.5 shrink-0 text-status-info" aria-hidden="true" />
           <span className="font-medium text-foreground">
             MOCK DATA ACTIVE
           </span>
@@ -61,13 +67,28 @@ export function DataSourceBanner({
 }
 
 export function SeverityBadge({ severity }: { severity: Severity }) {
-  const styles: Record<Severity, string> = {
-    "SEV-1": "border-status-critical/50 bg-status-critical/10 text-status-critical",
-    "SEV-2": "border-status-review/50 bg-status-review/10 text-status-review",
-    "SEV-3": "border-status-info/50 bg-status-info/10 text-status-info",
+  const config: Record<
+    Severity,
+    { className: string; Icon: typeof AlertOctagon }
+  > = {
+    "SEV-1": {
+      className: "border-status-critical/50 bg-status-critical/10 text-status-critical",
+      Icon: AlertOctagon,
+    },
+    "SEV-2": {
+      className: "border-status-review/50 bg-status-review/10 text-status-review",
+      Icon: AlertTriangle,
+    },
+    "SEV-3": {
+      className: "border-status-info/50 bg-status-info/10 text-status-info",
+      Icon: Info,
+    },
   };
+  const { className, Icon } = config[severity];
+
   return (
-    <Badge variant="outline" className={`font-mono text-[11px] ${styles[severity]}`}>
+    <Badge variant="outline" className={`gap-1 font-mono text-[11px] ${className}`}>
+      <Icon className="size-3" aria-hidden="true" />
       {severity}
     </Badge>
   );

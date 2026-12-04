@@ -3,6 +3,9 @@ import { AuthGuard } from "@/components/shell/auth-guard";
 import { ConsoleShell } from "@/components/shell/console-shell";
 import { LoadingState } from "@/components/ui/state-blocks";
 
+// Auth-gated console layout validates session at request time.
+export const instant = false;
+
 export default function ConsoleLayout({
   children,
 }: {

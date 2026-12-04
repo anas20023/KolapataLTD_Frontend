@@ -2,6 +2,17 @@
 
 All notable modifications to `frontend/` are recorded here in reverse chronological order.
 
+## [2026-12-04] — Evidence Readability, GitHub +/- Diffs, Console Icons & Next.js 16 Instant Fix
+- **Added**:
+  - `frontend/src/features/console/github-diff.tsx` — GitHub-style unified & split line-by-line `+/-` diff viewer with `+N`/`-M` summary counts, dual line-number gutters, and red/green row tinting.
+- **Changed**:
+  - `frontend/src/features/console/operations-views.tsx` — Upgraded `EvidenceView` (signal kind headers, trace ID pills, formatted PromQL/LogQL/Trace query cards with copy button, structured key-value attribute cards highlighting `UO`/`RL`/`500`/orphan spans), `ChangesView` (source icons, commit/merge/sync BST metadata, `GitHubDiffView`), and `ServicesSloView` (tier icons, budget `Progress` bars, burn window status icons).
+  - `frontend/src/features/console/{overview-view,incidents-view,incident-detail-view,governance-views}.tsx` & `frontend/src/features/shared/data-source-banner.tsx` — Added consistent Lucide icons across headings, KPI cards, alert cards, severity badges, incident pipeline stages, tabs, approvals, agent budget `Progress` bars, and platform health cards.
+  - `frontend/src/app/(console)/layout.tsx` — Set `export const instant = false` so auth-gated `(console)` routes do not fail Next.js 16 `instant` validation during unauthenticated prerender checks.
+  - `frontend/src/features/topology/topology-graph.tsx` — Removed `proOptions={{ hideAttribution: true }}` to resolve the React Flow console warning.
+- **Verification**:
+  - `npx next typegen` (exit 0), `npx tsc --noEmit` (exit 0), `npm run lint` (exit 0), `npm run build` (exit 0, 19/19 routes).
+
 ## [2026-12-04] — Animated React Flow Topology Visualization
 - **Added**:
   - `frontend/src/features/topology/topology-graph.tsx` — Interactive `@xyflow/react` v13 service dependency graph with custom `ServiceNode` (tier badges, status pulses, RPS, edge error rate with `N/A` for off-edge, owner & pod readiness), `AnimatedTrafficEdge` (SVG `<animateMotion>` flow packets, animated dashed stroke, `503 UO` fault markers), incident path highlight toggle, flow animation pause/play toggle, node inspector panel, MiniMap, Controls, and keyboard-accessible dependency table.

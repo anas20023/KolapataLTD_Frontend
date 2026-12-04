@@ -1,6 +1,18 @@
 "use client";
 
 import Link from "next/link";
+import {
+  Activity,
+  ArrowUpRight,
+  CheckCircle2,
+  CheckSquare,
+  Clock,
+  Flame,
+  Gauge,
+  LayoutDashboard,
+  Server,
+  ShieldAlert,
+} from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import {
   Card,
@@ -65,12 +77,16 @@ export function OverviewView() {
     <div className="space-y-6">
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-lg font-semibold tracking-tight">Operations Overview</h1>
+          <h1 className="flex items-center gap-2 text-lg font-semibold tracking-tight">
+            <LayoutDashboard className="size-4 text-primary" aria-hidden="true" />
+            Operations Overview
+          </h1>
           <p className="text-xs text-muted-foreground">
             Kolapata Pay SRE health, error budget burn, and active incident queue
           </p>
         </div>
-        <Badge variant="outline" className="w-fit font-mono text-[11px] tabular-nums">
+        <Badge variant="outline" className="w-fit gap-1.5 font-mono text-[11px] tabular-nums">
+          <Clock className="size-3 text-muted-foreground" aria-hidden="true" />
           Updated {formatBstDateTime(platformQuery.data?.updated_at)}
         </Badge>
       </div>
@@ -96,7 +112,10 @@ export function OverviewView() {
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <Card>
           <CardHeader className="pb-2">
-            <CardDescription className="text-xs">Active Incidents</CardDescription>
+            <CardDescription className="flex items-center justify-between text-xs">
+              <span>Active Incidents</span>
+              <ShieldAlert className="size-3.5 text-status-critical" aria-hidden="true" />
+            </CardDescription>
             <CardTitle className="font-mono text-2xl tabular-nums">
               {incidents.filter((i) => i.status !== "RESOLVED").length}
             </CardTitle>
@@ -109,7 +128,10 @@ export function OverviewView() {
 
         <Card>
           <CardHeader className="pb-2">
-            <CardDescription className="text-xs">Corrected Edge SLI</CardDescription>
+            <CardDescription className="flex items-center justify-between text-xs">
+              <span>Corrected Edge SLI</span>
+              <Gauge className="size-3.5 text-status-verified" aria-hidden="true" />
+            </CardDescription>
             <CardTitle className="font-mono text-2xl tabular-nums">
               {formatPercent(edgeSlo?.corrected_sli, 2)}
             </CardTitle>
@@ -122,7 +144,10 @@ export function OverviewView() {
 
         <Card>
           <CardHeader className="pb-2">
-            <CardDescription className="text-xs">Pending Approvals</CardDescription>
+            <CardDescription className="flex items-center justify-between text-xs">
+              <span>Pending Approvals</span>
+              <CheckSquare className="size-3.5 text-status-review" aria-hidden="true" />
+            </CardDescription>
             <CardTitle className="font-mono text-2xl tabular-nums">
               {pendingApprovals.length}
             </CardTitle>
@@ -134,7 +159,10 @@ export function OverviewView() {
 
         <Card>
           <CardHeader className="pb-2">
-            <CardDescription className="text-xs">Platform Health</CardDescription>
+            <CardDescription className="flex items-center justify-between text-xs">
+              <span>Platform Health</span>
+              <Server className="size-3.5 text-status-info" aria-hidden="true" />
+            </CardDescription>
             <CardTitle className="font-mono text-2xl tabular-nums">
               {platformQuery.data
                 ? `${platformQuery.data.api_instances.filter((i) => i.status === "ready").length}/${platformQuery.data.api_instances.length} API`
@@ -149,43 +177,60 @@ export function OverviewView() {
       </div>
 
       <div className="grid gap-4 lg:grid-cols-3">
-        {alerts.map((alert) => (
-          <Card key={alert.id}>
-            <CardHeader className="pb-2">
-              <div className="flex items-center justify-between gap-2">
-                <CardTitle className="text-sm">{alert.name}</CardTitle>
-                <Badge
-                  variant="outline"
-                  className={`font-mono text-[10px] ${
-                    alert.state === "firing"
-                      ? "border-status-critical/50 text-status-critical"
-                      : "border-status-verified/50 text-status-verified"
-                  }`}
-                >
-                  {alert.state.toUpperCase()}
-                </Badge>
-              </div>
-              <CardDescription className="font-mono text-[11px]">
-                Window: {alert.window} · Evidence: {alert.evidence_id}
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="text-xs text-muted-foreground">
-              {alert.condition}
-            </CardContent>
-          </Card>
-        ))}
+        {alerts.map((alert) => {
+          const isFiring = alert.state === "firing";
+          return (
+            <Card key={alert.id}>
+              <CardHeader className="pb-2">
+                <div className="flex items-center justify-between gap-2">
+                  <CardTitle className="flex items-center gap-1.5 text-sm">
+                    {isFiring ? (
+                      <Flame className="size-3.5 text-status-critical" aria-hidden="true" />
+                    ) : (
+                      <CheckCircle2 className="size-3.5 text-status-verified" aria-hidden="true" />
+                    )}
+                    {alert.name}
+                  </CardTitle>
+                  <Badge
+                    variant="outline"
+                    className={`font-mono text-[10px] ${
+                      isFiring
+                        ? "border-status-critical/50 bg-status-critical/10 text-status-critical"
+                        : "border-status-verified/50 bg-status-verified/10 text-status-verified"
+                    }`}
+                  >
+                    {alert.state.toUpperCase()}
+                  </Badge>
+                </div>
+                <CardDescription className="font-mono text-[11px]">
+                  Window: {alert.window} · Evidence: {alert.evidence_id}
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="text-xs text-muted-foreground">
+                {alert.condition}
+              </CardContent>
+            </Card>
+          );
+        })}
       </div>
 
       <Card>
         <CardHeader className="flex flex-row items-center justify-between">
           <div>
-            <CardTitle className="text-base">Active Incidents</CardTitle>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <ShieldAlert className="size-4 text-primary" aria-hidden="true" />
+              Active Incidents
+            </CardTitle>
             <CardDescription className="text-xs">
               Correlated incidents with processing and human review status tracked separately
             </CardDescription>
           </div>
-          <Link href="/incidents" className="text-xs text-primary hover:underline">
+          <Link
+            href="/incidents"
+            className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+          >
             View all
+            <ArrowUpRight className="size-3.5" aria-hidden="true" />
           </Link>
         </CardHeader>
         <CardContent>
@@ -213,9 +258,10 @@ export function OverviewView() {
                       <TableCell className="font-mono text-xs">
                         <Link
                           href={`/incidents/${inc.id}`}
-                          className="text-primary underline-offset-4 hover:underline"
+                          className="inline-flex items-center gap-1 font-medium text-primary underline-offset-4 hover:underline"
                         >
                           {inc.id}
+                          <ArrowUpRight className="size-3" aria-hidden="true" />
                         </Link>
                       </TableCell>
                       <TableCell>
@@ -248,7 +294,10 @@ export function OverviewView() {
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Modeled Kolapata Pay Services (8 / 22)</CardTitle>
+          <CardTitle className="flex items-center gap-2 text-base">
+            <Activity className="size-4 text-primary" aria-hidden="true" />
+            Modeled Kolapata Pay Services (8 / 22)
+          </CardTitle>
           <CardDescription className="text-xs">
             Off-edge services report N/A for edge SLI rather than synthetic 100%.
           </CardDescription>
@@ -297,12 +346,17 @@ export function OverviewView() {
                     <TableCell>
                       <Badge
                         variant="outline"
-                        className={`font-mono text-[10px] ${
+                        className={`gap-1 font-mono text-[10px] ${
                           svc.readiness === "ready"
                             ? "border-status-verified/40 text-status-verified"
                             : "border-status-review/50 text-status-review"
                         }`}
                       >
+                        {svc.readiness === "ready" ? (
+                          <CheckCircle2 className="size-2.5" aria-hidden="true" />
+                        ) : (
+                          <Activity className="size-2.5" aria-hidden="true" />
+                        )}
                         {svc.readiness}
                       </Badge>
                     </TableCell>

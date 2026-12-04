@@ -2,7 +2,22 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { AlertTriangle, Check, ShieldAlert, X } from "lucide-react";
+import {
+  Activity,
+  AlertTriangle,
+  Bot,
+  Check,
+  CheckSquare,
+  Clock,
+  FlaskConical,
+  Lock,
+  Radio,
+  ScrollText,
+  Server,
+  ShieldAlert,
+  ShieldCheck,
+  X,
+} from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -14,6 +29,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Progress } from "@/components/ui/progress";
 import { EmptyState, ErrorState, LoadingState } from "@/components/ui/state-blocks";
 import {
   Table,
@@ -72,7 +88,10 @@ export function ApprovalsView() {
   return (
     <div className="space-y-5">
       <div>
-        <h1 className="text-lg font-semibold tracking-tight">Approvals &amp; Guardrails</h1>
+        <h1 className="flex items-center gap-2 text-lg font-semibold tracking-tight">
+          <CheckSquare className="size-4 text-primary" aria-hidden="true" />
+          Approvals &amp; Guardrails
+        </h1>
         <p className="text-xs text-muted-foreground">
           Human authorization queue with action digests and explicit conflict enforcement
         </p>
@@ -105,82 +124,91 @@ export function ApprovalsView() {
         />
       ) : (
         <div className="space-y-3">
-          {items.map((apr) => (
-            <Card key={apr.id}>
-              <CardHeader className="pb-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <CardTitle className="font-mono text-sm">
-                      {apr.id} · {apr.action_type}
-                    </CardTitle>
-                    <Link
-                      href={`/incidents/${apr.incident_id}`}
-                      className="font-mono text-xs text-primary hover:underline"
-                    >
-                      {apr.incident_id}
-                    </Link>
-                    <Badge variant="outline" className="font-mono text-[10px]">
-                      {apr.status.toUpperCase()}
-                    </Badge>
-                    <Badge variant="secondary" className="font-mono text-[10px]">
-                      Role: {apr.required_role}
-                    </Badge>
+          {items.map((apr) => {
+            const isBlocked = apr.status === "blocked";
+            return (
+              <Card key={apr.id}>
+                <CardHeader className="pb-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {isBlocked ? (
+                        <Lock className="size-3.5 text-status-critical" aria-hidden="true" />
+                      ) : (
+                        <ShieldCheck className="size-3.5 text-primary" aria-hidden="true" />
+                      )}
+                      <CardTitle className="font-mono text-sm">
+                        {apr.id} · {apr.action_type}
+                      </CardTitle>
+                      <Link
+                        href={`/incidents/${apr.incident_id}`}
+                        className="font-mono text-xs text-primary hover:underline"
+                      >
+                        {apr.incident_id}
+                      </Link>
+                      <Badge variant="outline" className="font-mono text-[10px]">
+                        {apr.status.toUpperCase()}
+                      </Badge>
+                      <Badge variant="secondary" className="font-mono text-[10px]">
+                        Role: {apr.required_role}
+                      </Badge>
+                    </div>
+                    <span className="inline-flex items-center gap-1 font-mono text-xs text-muted-foreground tabular-nums">
+                      <Clock className="size-3" aria-hidden="true" />
+                      {formatBstDateTime(apr.requested_at)}
+                    </span>
                   </div>
-                  <span className="font-mono text-xs text-muted-foreground tabular-nums">
-                    {formatBstDateTime(apr.requested_at)}
-                  </span>
-                </div>
-                <CardDescription className="font-mono text-[11px]">
-                  Target: {apr.target} · Digest: {apr.action_digest} · Plan v{apr.plan_version}
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-3 text-xs">
-                {apr.block_reason ? (
-                  <div className="flex items-start gap-2 rounded-md border border-status-review/40 bg-status-review/5 p-2.5 text-foreground">
-                    <ShieldAlert className="mt-0.5 size-3.5 shrink-0 text-status-review" aria-hidden="true" />
-                    <span>{apr.block_reason}</span>
-                  </div>
-                ) : null}
+                  <CardDescription className="font-mono text-[11px]">
+                    Target: {apr.target} · Digest: {apr.action_digest} · Plan v{apr.plan_version}
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-3 text-xs">
+                  {apr.block_reason ? (
+                    <div className="flex items-start gap-2 rounded-md border border-status-review/40 bg-status-review/5 p-2.5 text-foreground">
+                      <ShieldAlert className="mt-0.5 size-3.5 shrink-0 text-status-review" aria-hidden="true" />
+                      <span>{apr.block_reason}</span>
+                    </div>
+                  ) : null}
 
-                <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-                  <Input
-                    value={rationales[apr.id] ?? ""}
-                    onChange={(e) =>
-                      setRationales((prev) => ({ ...prev, [apr.id]: e.target.value }))
-                    }
-                    placeholder="Enter operator rationale..."
-                    className="h-8 text-xs"
-                    aria-label={`Rationale for ${apr.id}`}
-                  />
-                  <div className="flex shrink-0 items-center gap-2">
-                    <Button
-                      type="button"
-                      size="sm"
-                      disabled={
-                        decisionMutation.isPending ||
-                        apr.status === "approved" ||
-                        apr.status === "blocked"
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                    <Input
+                      value={rationales[apr.id] ?? ""}
+                      onChange={(e) =>
+                        setRationales((prev) => ({ ...prev, [apr.id]: e.target.value }))
                       }
-                      onClick={() => void submitDecision(apr.incident_id, apr.id, "approved")}
-                    >
-                      <Check className="size-3.5" aria-hidden="true" />
-                      Approve
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={decisionMutation.isPending || apr.status === "rejected"}
-                      onClick={() => void submitDecision(apr.incident_id, apr.id, "rejected")}
-                    >
-                      <X className="size-3.5" aria-hidden="true" />
-                      Reject
-                    </Button>
+                      placeholder="Enter operator rationale..."
+                      className="h-8 text-xs"
+                      aria-label={`Rationale for ${apr.id}`}
+                    />
+                    <div className="flex shrink-0 items-center gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={
+                          decisionMutation.isPending ||
+                          apr.status === "approved" ||
+                          apr.status === "blocked"
+                        }
+                        onClick={() => void submitDecision(apr.incident_id, apr.id, "approved")}
+                      >
+                        <Check className="size-3.5" aria-hidden="true" />
+                        Approve
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={decisionMutation.isPending || apr.status === "rejected"}
+                        onClick={() => void submitDecision(apr.incident_id, apr.id, "rejected")}
+                      >
+                        <X className="size-3.5" aria-hidden="true" />
+                        Reject
+                      </Button>
+                    </div>
                   </div>
-                </div>
-              </CardContent>
-            </Card>
-          ))}
+                </CardContent>
+              </Card>
+            );
+          })}
         </div>
       )}
     </div>
@@ -199,7 +227,10 @@ export function AgentRunsView() {
   return (
     <div className="space-y-5">
       <div>
-        <h1 className="text-lg font-semibold tracking-tight">Agent Runs &amp; Budgets</h1>
+        <h1 className="flex items-center gap-2 text-lg font-semibold tracking-tight">
+          <Bot className="size-4 text-primary" aria-hidden="true" />
+          Agent Runs &amp; Budgets
+        </h1>
         <p className="text-xs text-muted-foreground">
           Bounded reasoning runs, step/tool/token budgets, and adapter fallback status
         </p>
@@ -219,7 +250,8 @@ export function AgentRunsView() {
             <Card key={run.id}>
               <CardHeader className="pb-2">
                 <div className="flex items-center justify-between">
-                  <CardTitle className="font-mono text-sm">
+                  <CardTitle className="flex items-center gap-2 font-mono text-sm">
+                    <Bot className="size-3.5 text-primary" aria-hidden="true" />
                     {run.id} · {run.incident_id}
                   </CardTitle>
                   <Badge variant="outline" className="font-mono text-[10px]">
@@ -230,24 +262,36 @@ export function AgentRunsView() {
                   Started {formatBstDateTime(run.started_at)}
                 </CardDescription>
               </CardHeader>
-              <CardContent className="space-y-2 text-xs">
-                <div className="flex justify-between font-mono tabular-nums">
-                  <span className="text-muted-foreground">Steps</span>
-                  <span>
-                    {run.steps_used}/{run.max_steps}
-                  </span>
+              <CardContent className="space-y-3 text-xs">
+                <div className="space-y-1">
+                  <div className="flex justify-between font-mono tabular-nums">
+                    <span className="text-muted-foreground">Steps</span>
+                    <span>
+                      {run.steps_used}/{run.max_steps}
+                    </span>
+                  </div>
+                  <Progress value={(run.steps_used / run.max_steps) * 100} className="h-1.5" />
                 </div>
-                <div className="flex justify-between font-mono tabular-nums">
-                  <span className="text-muted-foreground">Tool calls</span>
-                  <span>
-                    {run.tool_calls_used}/{run.max_tool_calls}
-                  </span>
+                <div className="space-y-1">
+                  <div className="flex justify-between font-mono tabular-nums">
+                    <span className="text-muted-foreground">Tool calls</span>
+                    <span>
+                      {run.tool_calls_used}/{run.max_tool_calls}
+                    </span>
+                  </div>
+                  <Progress
+                    value={(run.tool_calls_used / run.max_tool_calls) * 100}
+                    className="h-1.5"
+                  />
                 </div>
-                <div className="flex justify-between font-mono tabular-nums">
-                  <span className="text-muted-foreground">Tokens</span>
-                  <span>
-                    {run.tokens_used.toLocaleString()}/{run.max_tokens.toLocaleString()}
-                  </span>
+                <div className="space-y-1">
+                  <div className="flex justify-between font-mono tabular-nums">
+                    <span className="text-muted-foreground">Tokens</span>
+                    <span>
+                      {run.tokens_used.toLocaleString()}/{run.max_tokens.toLocaleString()}
+                    </span>
+                  </div>
+                  <Progress value={(run.tokens_used / run.max_tokens) * 100} className="h-1.5" />
                 </div>
                 {run.termination_reason ? (
                   <p className="border-t border-border pt-2 text-muted-foreground">
@@ -275,7 +319,10 @@ export function AuditView() {
   return (
     <div className="space-y-5">
       <div>
-        <h1 className="text-lg font-semibold tracking-tight">Audit Trail</h1>
+        <h1 className="flex items-center gap-2 text-lg font-semibold tracking-tight">
+          <ScrollText className="size-4 text-primary" aria-hidden="true" />
+          Audit Trail
+        </h1>
         <p className="text-xs text-muted-foreground">
           Append-only attribution, refusal, approval, and execution history
         </p>
@@ -341,7 +388,10 @@ export function ScenariosView() {
   return (
     <div className="space-y-5">
       <div>
-        <h1 className="text-lg font-semibold tracking-tight">Scenario Catalog (A–R)</h1>
+        <h1 className="flex items-center gap-2 text-lg font-semibold tracking-tight">
+          <FlaskConical className="size-4 text-primary" aria-hidden="true" />
+          Scenario Catalog (A–R)
+        </h1>
         <p className="text-xs text-muted-foreground">
           Reference challenge scenarios from Part I (corrected) and Part II
         </p>
@@ -414,7 +464,10 @@ export function PlatformView() {
   return (
     <div className="space-y-5">
       <div>
-        <h1 className="text-lg font-semibold tracking-tight">Platform Health</h1>
+        <h1 className="flex items-center gap-2 text-lg font-semibold tracking-tight">
+          <Server className="size-4 text-primary" aria-hidden="true" />
+          Platform Health
+        </h1>
         <p className="text-xs text-muted-foreground">
           Self-observability across API replicas, worker lease, OTel Collector, and AI adapters
         </p>
@@ -425,7 +478,10 @@ export function PlatformView() {
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Card>
           <CardHeader className="pb-2">
-            <CardDescription className="text-xs">Autonomy / Kill Switch</CardDescription>
+            <CardDescription className="flex items-center justify-between text-xs">
+              <span>Autonomy / Kill Switch</span>
+              <ShieldCheck className="size-3.5 text-primary" aria-hidden="true" />
+            </CardDescription>
             <CardTitle className="font-mono text-xl">
               {p.autonomy} / {p.kill_switch_engaged ? "ENGAGED" : "Ready"}
             </CardTitle>
@@ -433,7 +489,10 @@ export function PlatformView() {
         </Card>
         <Card>
           <CardHeader className="pb-2">
-            <CardDescription className="text-xs">Worker Heartbeat / Queue</CardDescription>
+            <CardDescription className="flex items-center justify-between text-xs">
+              <span>Worker Heartbeat / Queue</span>
+              <Activity className="size-3.5 text-status-verified" aria-hidden="true" />
+            </CardDescription>
             <CardTitle className="font-mono text-xl tabular-nums">
               {p.worker_heartbeat_age_s}s / {p.queue_depth}
             </CardTitle>
@@ -441,13 +500,19 @@ export function PlatformView() {
         </Card>
         <Card>
           <CardHeader className="pb-2">
-            <CardDescription className="text-xs">OTel Collector</CardDescription>
+            <CardDescription className="flex items-center justify-between text-xs">
+              <span>OTel Collector</span>
+              <Radio className="size-3.5 text-status-info" aria-hidden="true" />
+            </CardDescription>
             <CardTitle className="font-mono text-xl">{p.collector_status}</CardTitle>
           </CardHeader>
         </Card>
         <Card>
           <CardHeader className="pb-2">
-            <CardDescription className="text-xs">Reasoning Adapter</CardDescription>
+            <CardDescription className="flex items-center justify-between text-xs">
+              <span>Reasoning Adapter</span>
+              <Bot className="size-3.5 text-status-review" aria-hidden="true" />
+            </CardDescription>
             <CardTitle className="font-mono text-xl">{p.llm_adapter_status}</CardTitle>
           </CardHeader>
         </Card>
@@ -459,7 +524,8 @@ export function PlatformView() {
         </CardHeader>
         <CardContent className="flex flex-wrap gap-3">
           {p.api_instances.map((inst) => (
-            <Badge key={inst.id} variant="outline" className="font-mono text-xs">
+            <Badge key={inst.id} variant="outline" className="gap-1.5 font-mono text-xs">
+              <Server className="size-3 text-status-verified" aria-hidden="true" />
               {inst.id}: {inst.status}
             </Badge>
           ))}
