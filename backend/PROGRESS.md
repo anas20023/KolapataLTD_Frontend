@@ -16,6 +16,18 @@ All phases initially NOT STARTED.
 ## Session log
 Append date, changed paths, commands with exit codes, actual results and next phase. Do not mark PASS without a real run.
 
+### 2026-12-05 — Fix Cross-Run Telemetry Leakage, Distinct 9-Scenario Detection & Autonomous UI Sync
+- **Root causes fixed**:
+  - `backend/src/cha_bagan/adapters/db.py`: `list_observations` and `list_revisions` previously used `or_(...run_id == run_id, ...is_(None))`, merging seeded Scenario A (`run_id=None`) telemetry and `DestinationRule/ledger-service` revisions into every autonomous simulation run (`B`, `C`, `D`, `F`, `G`, `I`, `Q`). Enforced strict `run_id` isolation (`== run_id` when specified, `is_(None)` when `""`).
+  - `backend/src/cha_bagan/adapters/autonomous.py`: Fixed `MonitoringWorker._evaluate_run_telemetry` (`len(error_spans) >= 2` no longer forces `SEV-1` on canary `B`/`RL` `C`, computes `istio_requests_total` 5xx ratio for OTLP `I`/`Q`, produces distinct signal-derived headlines without scenario IDs) and matched attributed revision in `_plan_remediation`.
+  - `backend/src/cha_bagan/adapters/tool_dispatcher.py` & `reasoning.py`: Allowed genuine retrieved RAG `chunk_id`s (`seen_rag_chunks`) in `support_ids`/`evidence_ids`, treated empty `service=""` as omitted, added `CANARY_REGRESSION` classification in fallback rules, and set `HttpOptions(timeout=20000)` + `wall_time_seconds=60.0`.
+  - `frontend/src/types/api.ts` & `frontend/src/features/console/autonomous-view.tsx`: Added optional scenario selector (`Auto` or `A..R`), `mode` badge, escalation `termination_reason`, `mechanism`, and `injection_flags` badge.
+  - `backend/tests/test_autonomous_system.py`: Added `test_run_isolation_and_distinct_scenario_detections`.
+- **Commands & results**:
+  - `backend\.venv\Scripts\ruff.exe check src tests` → exit 0 (`All checks passed!`)
+  - `$env:DATABASE_URL="sqlite:///:memory:"; backend\.venv\Scripts\pytest.exe -v` → exit 0 (`62 passed, 1 warning in 103.92s`)
+  - `frontend`: `npm run build` → exit 0 (`20/20` routes compiled cleanly)
+
 ### 2026-12-05 — Autonomous Incident Simulation & Response Architecture Update (Backend + Frontend Sync)
 - **Changed / added paths**:
   - `backend/alembic/versions/0005_autonomous_config.py` (`AutonomousConfigRow`, revision `0005_autonomous_config`)
