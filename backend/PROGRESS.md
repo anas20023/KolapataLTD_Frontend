@@ -16,6 +16,20 @@ All phases initially NOT STARTED.
 ## Session log
 Append date, changed paths, commands with exit codes, actual results and next phase. Do not mark PASS without a real run.
 
+### 2026-12-05 — P4: Architecture Decision Records, C4 Diagrams, Evidence Matrix & README
+- **Changed / added paths**:
+  - `backend/docs/adr/0001-hexagonal-architecture-boundary.md`
+  - `backend/docs/adr/0002-telemetry-and-slo-semantics.md`
+  - `backend/docs/adr/0003-event-persistence-and-idempotency.md`
+  - `backend/docs/adr/0004-gitops-conflict-avoidance-and-saga.md`
+  - `backend/docs/adr/0005-guardrails-outside-model.md`
+  - `backend/docs/c4/c4-diagrams.md` (Level 1 Context & Level 2 Container Mermaid diagrams)
+  - `backend/docs/evidence.md` (R1–R17 & Scenarios A–R traceability matrix + limitations)
+  - `backend/README.md`, `backend/TASKS.md`, `backend/CHANGELOG.md`
+- **Commands & results**:
+  - `backend\.venv\Scripts\ruff.exe check backend\src backend\tests` → exit 0 (`All checks passed!`)
+  - `backend\.venv\Scripts\python.exe -m pytest backend\tests -v` → exit 0 (`50 passed in 3.98s`)
+
 ### 2026-12-04 — P3: Bounded Agent, 5-Layer Guardrails & Scenarios I–R
 - **Changed / added paths**:
   - `backend/src/cha_bagan/domain/guardrails.py` (input, tool, output, policy, budget guardrails)
