@@ -28,6 +28,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
 import {
   Select,
@@ -303,13 +304,20 @@ function formatAttributeHighlight(key: string, value: string | number | boolean)
 
 export function EvidenceView() {
   const [kind, setKind] = useState<string>("ALL");
-  const obsQuery = useObservationsQuery({ kind: kind === "ALL" ? undefined : kind });
+  const [service, setService] = useState<string>("ALL");
+  const [limit, setLimit] = useState<number>(20);
+  const obsQuery = useObservationsQuery({
+    kind: kind === "ALL" ? undefined : kind,
+    service: service === "ALL" ? undefined : service,
+    limit,
+  });
 
   if (obsQuery.isLoading) {
     return <LoadingState label="Loading observations..." rows={4} />;
   }
 
   const items = obsQuery.data?.items ?? [];
+  const pagination = obsQuery.data?.pagination;
 
   return (
     <div className="space-y-5">
@@ -324,20 +332,55 @@ export function EvidenceView() {
           </p>
         </div>
 
-        <Select value={kind} onValueChange={(v) => setKind(v ?? "ALL")}>
-          <SelectTrigger className="h-8 w-40 text-xs" aria-label="Filter evidence kind">
-            <SelectValue placeholder="Kind" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="ALL">All signals</SelectItem>
-            <SelectItem value="metric">Metrics</SelectItem>
-            <SelectItem value="log">Logs</SelectItem>
-            <SelectItem value="span">Spans</SelectItem>
-          </SelectContent>
-        </Select>
+        <div className="flex flex-wrap items-center gap-2">
+          <Select value={kind} onValueChange={(v) => setKind(v ?? "ALL")}>
+            <SelectTrigger className="h-8 w-36 text-xs" aria-label="Filter evidence kind">
+              <SelectValue placeholder="Kind" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="ALL">All signals</SelectItem>
+              <SelectItem value="metric">Metrics</SelectItem>
+              <SelectItem value="log">Logs</SelectItem>
+              <SelectItem value="span">Spans</SelectItem>
+            </SelectContent>
+          </Select>
+
+          <Select value={service} onValueChange={(v) => setService(v ?? "ALL")}>
+            <SelectTrigger className="h-8 w-40 text-xs" aria-label="Filter evidence service">
+              <SelectValue placeholder="Service" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="ALL">All services</SelectItem>
+              <SelectItem value="gateway-edge">gateway-edge</SelectItem>
+              <SelectItem value="payments-api">payments-api</SelectItem>
+              <SelectItem value="ledger-service">ledger-service</SelectItem>
+              <SelectItem value="kyc-service">kyc-service</SelectItem>
+              <SelectItem value="fx-rates-service">fx-rates-service</SelectItem>
+            </SelectContent>
+          </Select>
+
+          <Select value={String(limit)} onValueChange={(v) => setLimit(Number(v ?? 50))}>
+            <SelectTrigger className="h-8 w-24 text-xs" aria-label="Observation limit">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="20">20</SelectItem>
+              <SelectItem value="50">50</SelectItem>
+              <SelectItem value="100">100</SelectItem>
+              <SelectItem value="200">200</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
       </div>
 
       <DataSourceBanner error={obsQuery.error} hasStaleData={items.length > 0} />
+
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground font-mono">
+        <span>Showing {items.length} observation(s) (limit {limit})</span>
+        {pagination?.has_next ? (
+          <span>More records available · next_cursor: {pagination.next_cursor ?? "—"}</span>
+        ) : null}
+      </div>
 
       {obsQuery.error && items.length === 0 ? (
         <ErrorState
@@ -446,13 +489,20 @@ function revisionSourceIcon(source: RevisionDto["source"]) {
 
 export function ChangesView() {
   const [source, setSource] = useState<string>("ALL");
-  const revisionsQuery = useRevisionsQuery(source === "ALL" ? undefined : source);
+  const [objectName, setObjectName] = useState<string>("");
+  const [limit, setLimit] = useState<number>(20);
+  const revisionsQuery = useRevisionsQuery({
+    source: source === "ALL" ? undefined : source,
+    object_name: objectName.trim() || undefined,
+    limit,
+  });
 
   if (revisionsQuery.isLoading) {
     return <LoadingState label="Loading change revisions..." rows={4} />;
   }
 
   const items = revisionsQuery.data?.items ?? [];
+  const pagination = revisionsQuery.data?.pagination;
 
   return (
     <div className="space-y-5">
@@ -467,21 +517,50 @@ export function ChangesView() {
           </p>
         </div>
 
-        <Select value={source} onValueChange={(v) => setSource(v ?? "ALL")}>
-          <SelectTrigger className="h-8 w-44 text-xs" aria-label="Filter change source">
-            <SelectValue placeholder="Source" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="ALL">All 4 sources</SelectItem>
-            <SelectItem value="git">git</SelectItem>
-            <SelectItem value="gitops">gitops</SelectItem>
-            <SelectItem value="k8s_audit">k8s_audit</SelectItem>
-            <SelectItem value="feature_flag">feature_flag</SelectItem>
-          </SelectContent>
-        </Select>
+        <div className="flex flex-wrap items-center gap-2">
+          <Input
+            value={objectName}
+            onChange={(e) => setObjectName(e.target.value)}
+            placeholder="Filter object_name..."
+            className="h-8 w-44 text-xs"
+            aria-label="Filter revisions by object name"
+          />
+
+          <Select value={source} onValueChange={(v) => setSource(v ?? "ALL")}>
+            <SelectTrigger className="h-8 w-40 text-xs" aria-label="Filter change source">
+              <SelectValue placeholder="Source" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="ALL">All 4 sources</SelectItem>
+              <SelectItem value="git">git</SelectItem>
+              <SelectItem value="gitops">gitops</SelectItem>
+              <SelectItem value="k8s_audit">k8s_audit</SelectItem>
+              <SelectItem value="feature_flag">feature_flag</SelectItem>
+            </SelectContent>
+          </Select>
+
+          <Select value={String(limit)} onValueChange={(v) => setLimit(Number(v ?? 50))}>
+            <SelectTrigger className="h-8 w-24 text-xs" aria-label="Revision limit">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="20">20</SelectItem>
+              <SelectItem value="50">50</SelectItem>
+              <SelectItem value="100">100</SelectItem>
+              <SelectItem value="200">200</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
       </div>
 
       <DataSourceBanner error={revisionsQuery.error} hasStaleData={items.length > 0} />
+
+      <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-xs text-muted-foreground">
+        <span>Showing {items.length} revision(s) (limit {limit})</span>
+        {pagination?.has_next ? (
+          <span>More revisions available · next_cursor: {pagination.next_cursor ?? "—"}</span>
+        ) : null}
+      </div>
 
       {revisionsQuery.error && items.length === 0 ? (
         <ErrorState

@@ -182,20 +182,21 @@ export async function fetchSlo(
 }
 
 export async function fetchObservations(
-  filters?: { kind?: string; service?: string },
+  filters?: { kind?: string; service?: string; limit?: number },
   signal?: AbortSignal
 ): Promise<PaginatedResponse<ObservationDto>> {
+  const limit = filters?.limit ?? 20;
   if (isMockModeEnabled()) {
-    const qs = new URLSearchParams();
+    const qs = new URLSearchParams({ limit: String(limit) });
     if (filters?.kind) qs.set("kind", filters.kind);
     if (filters?.service) qs.set("service", filters.service);
-    const suffix = qs.toString() ? `?${qs.toString()}` : "";
-    return apiFetch<PaginatedResponse<ObservationDto>>(`/api/v1/observations${suffix}`, {
-      signal,
-    });
+    return apiFetch<PaginatedResponse<ObservationDto>>(
+      `/api/v1/observations?${qs.toString()}`,
+      { signal }
+    );
   }
 
-  const qs = new URLSearchParams({ limit: "50" });
+  const qs = new URLSearchParams({ limit: String(limit) });
   if (filters?.service) qs.set("service", filters.service);
 
   const { data, meta } = await apiFetchEnvelope<BackendObservationRow[]>(
@@ -279,16 +280,25 @@ export async function fetchObservations(
 }
 
 export async function fetchRevisions(
-  source?: string,
+  filters?: { source?: string; object_name?: string; limit?: number },
   signal?: AbortSignal
 ): Promise<PaginatedResponse<RevisionDto>> {
+  const limit = filters?.limit ?? 20;
   if (isMockModeEnabled()) {
-    const suffix = source ? `?source=${encodeURIComponent(source)}` : "";
-    return apiFetch<PaginatedResponse<RevisionDto>>(`/api/v1/revisions${suffix}`, { signal });
+    const qs = new URLSearchParams({ limit: String(limit) });
+    if (filters?.source) qs.set("source", filters.source);
+    if (filters?.object_name) qs.set("object_name", filters.object_name);
+    return apiFetch<PaginatedResponse<RevisionDto>>(
+      `/api/v1/revisions?${qs.toString()}`,
+      { signal }
+    );
   }
 
+  const qs = new URLSearchParams({ limit: String(limit) });
+  if (filters?.object_name) qs.set("object_name", filters.object_name);
+
   const { data, meta } = await apiFetchEnvelope<BackendRevisionRow[]>(
-    "/api/v1/revisions?limit=50",
+    `/api/v1/revisions?${qs.toString()}`,
     { signal }
   );
 
@@ -311,7 +321,7 @@ export async function fetchRevisions(
       diff_before: `${r.field}: ${r.previous_value}`,
       diff_after: `${r.field}: ${r.current_value}`,
     }))
-    .filter((rev) => !source || rev.source === source);
+    .filter((rev) => !filters?.source || rev.source === filters.source);
 
   return {
     items,
@@ -322,23 +332,51 @@ export async function fetchRevisions(
   };
 }
 
+const KNOWN_SERVICES = [
+  "gateway-edge",
+  "payments-api",
+  "ledger-service",
+  "kyc-service",
+  "fx-rates-service",
+  "fx-rates-cache",
+  "settlement-service",
+  "notification-service",
+];
+
+function inferServiceFromSummary(summary: string): string {
+  const lower = summary.toLowerCase();
+  return KNOWN_SERVICES.find((svc) => lower.includes(svc)) ?? "—";
+}
+
 export async function fetchIncidents(
-  filters?: { severity?: string; status?: string; service?: string },
+  filters?: {
+    severity?: string;
+    status?: string;
+    service?: string;
+    page?: number;
+    page_size?: number;
+  },
   signal?: AbortSignal
 ): Promise<PaginatedResponse<IncidentSummaryDto>> {
+  const page = filters?.page ?? 1;
+  const pageSize = filters?.page_size ?? 20;
+
   if (isMockModeEnabled()) {
-    const qs = new URLSearchParams();
+    const qs = new URLSearchParams({
+      page: String(page),
+      page_size: String(pageSize),
+    });
     if (filters?.severity) qs.set("severity", filters.severity);
     if (filters?.status) qs.set("status", filters.status);
     if (filters?.service) qs.set("service", filters.service);
-    const suffix = qs.toString() ? `?${qs.toString()}` : "";
-    return apiFetch<PaginatedResponse<IncidentSummaryDto>>(`/api/v1/incidents${suffix}`, {
-      signal,
-    });
+    return apiFetch<PaginatedResponse<IncidentSummaryDto>>(
+      `/api/v1/incidents?${qs.toString()}`,
+      { signal }
+    );
   }
 
   const { data, meta } = await apiFetchEnvelope<BackendIncidentSummary[]>(
-    "/api/v1/incidents?page=1&page_size=50",
+    `/api/v1/incidents?page=${page}&page_size=${pageSize}`,
     { signal }
   );
 
@@ -351,13 +389,11 @@ export async function fetchIncidents(
       severity_reason: "",
       status: inc.status,
       review_status:
-        inc.status === "NEEDS_REVIEW"
+        inc.status === "NEEDS_REVIEW" || inc.status === "AWAITING_APPROVAL"
           ? ("PENDING_REVIEW" as const)
-          : inc.status === "AWAITING_APPROVAL"
-            ? ("PENDING_REVIEW" as const)
-            : ("NONE" as const),
+          : ("NONE" as const),
       version: 1,
-      primary_service: "ledger-service",
+      primary_service: inferServiceFromSummary(inc.summary),
       affected_route: "—",
       cause_vs_symptom: inc.summary,
       owner: "—",
@@ -483,21 +519,22 @@ export async function fetchIncidentDetail(
 
 export async function fetchHistory(
   entityId: string,
+  limit = 20,
   signal?: AbortSignal
 ): Promise<PaginatedResponse<HistoryEventDto>> {
   if (isMockModeEnabled()) {
     return apiFetch<PaginatedResponse<HistoryEventDto>>(
-      `/api/v1/history/${encodeURIComponent(entityId)}`,
+      `/api/v1/history/${encodeURIComponent(entityId)}?limit=${limit}`,
       { signal }
     );
   }
 
   if (entityId !== "all") {
-    const rows = await apiFetch<BackendHistoryRow[]>(
-      `/api/v1/history/${encodeURIComponent(entityId)}?limit=50`,
+    const { data, meta } = await apiFetchEnvelope<BackendHistoryRow[]>(
+      `/api/v1/history/${encodeURIComponent(entityId)}?limit=${limit}`,
       { signal }
     );
-    const items: HistoryEventDto[] = (rows ?? []).map((r) => ({
+    const items: HistoryEventDto[] = (data ?? []).map((r) => ({
       id: r.id,
       entity_id: r.entity_id,
       event_type: r.event_type,
@@ -506,14 +543,20 @@ export async function fetchHistory(
       summary: r.note,
       evidence_ids: [],
     }));
-    return { items, total: items.length, next_cursor: null, source: "live" };
+    return {
+      items,
+      total: items.length,
+      next_cursor: meta?.pagination?.next_cursor ?? null,
+      source: "live",
+      pagination: meta?.pagination ?? null,
+    };
   }
 
-  const incidentsRes = await fetchIncidents(undefined, signal);
+  const incidentsRes = await fetchIncidents({ page: 1, page_size: 20 }, signal);
   const perIncident = await Promise.all(
     incidentsRes.items.map((inc) =>
       apiFetch<BackendHistoryRow[]>(
-        `/api/v1/history/${encodeURIComponent(inc.id)}?limit=50`,
+        `/api/v1/history/${encodeURIComponent(inc.id)}?limit=${limit}`,
         { signal }
       ).catch(() => [])
     )
@@ -529,7 +572,8 @@ export async function fetchHistory(
       summary: r.note,
       evidence_ids: [],
     }))
-    .sort((a, b) => (a.timestamp < b.timestamp ? 1 : -1));
+    .sort((a, b) => (a.timestamp < b.timestamp ? 1 : -1))
+    .slice(0, limit);
 
   return { items, total: items.length, next_cursor: null, source: "live" };
 }
@@ -618,13 +662,19 @@ export async function fetchPlatformStatus(
     return apiFetch<PlatformStatusDto>("/api/v1/platform/status", { signal });
   }
 
-  const ready = await apiFetch<{ status: string }>("/health/ready", { signal });
+  const [ready, live] = await Promise.all([
+    apiFetch<{ status: string }>("/health/ready", { signal }),
+    apiFetch<{ status: string }>("/health/live", { signal }).catch(() => ({
+      status: "unknown",
+    })),
+  ]);
   return {
     mode: "live",
     autonomy: "L2",
     kill_switch_engaged: false,
     api_instances: [
-      { id: "fastapi-backend", status: ready.status === "ready" ? "ready" : "down" },
+      { id: "fastapi-ready", status: ready.status === "ready" ? "ready" : "down" },
+      { id: "fastapi-live", status: live.status === "ok" ? "ready" : "down" },
     ],
     worker_heartbeat_age_s: null,
     queue_depth: null,
@@ -632,6 +682,19 @@ export async function fetchPlatformStatus(
     llm_adapter_status: "unknown",
     updated_at: new Date().toISOString(),
   };
+}
+
+export async function fetchMetricsText(signal?: AbortSignal): Promise<string> {
+  if (isMockModeEnabled()) {
+    return "# TYPE cha_bagan_incidents_total gauge\ncha_bagan_incidents_total 3\n";
+  }
+  const target =
+    typeof window !== "undefined" ? "/api/backend/metrics" : "/metrics";
+  const res = await fetch(target, { signal, cache: "no-store" });
+  if (!res.ok) {
+    throw new Error(`Failed to fetch /metrics (${res.status})`);
+  }
+  return res.text();
 }
 
 export async function fetchApprovals(

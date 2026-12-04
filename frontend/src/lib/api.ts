@@ -120,6 +120,13 @@ function normalizeBackendPath(path: string): string {
   return `/api/v1${clean}`;
 }
 
+function createRequestId(): string {
+  if (typeof globalThis.crypto?.randomUUID === "function") {
+    return `req_${globalThis.crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+  }
+  return `req_${Date.now().toString(36)}`;
+}
+
 function buildFetchTarget(normalizedPath: string): string {
   // Browser requests go through Next.js same-origin proxy (/api/backend/*),
   // which reads server-side BASE_API__URL and avoids backend CORS issues.
@@ -212,6 +219,7 @@ export async function apiFetchEnvelope<T>(
       method,
       headers: {
         Accept: "application/json",
+        "X-Request-Id": createRequestId(),
         ...(options.body !== undefined ? { "Content-Type": "application/json" } : {}),
         ...options.headers,
       },

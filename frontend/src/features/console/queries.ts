@@ -7,6 +7,7 @@ import {
   fetchHistory,
   fetchIncidentDetail,
   fetchIncidents,
+  fetchMetricsText,
   fetchObservations,
   fetchPlatformStatus,
   fetchRevisions,
@@ -16,7 +17,7 @@ import {
   fetchTopology,
 } from "@/lib/backend-adapter";
 import { queryKeys } from "@/lib/query-keys";
-import type { AutonomyLevel, PlatformStatusDto } from "@/types/api";
+import type { AutonomyLevel, PlatformStatusDto, Severity } from "@/types/api";
 
 export function useServicesQuery() {
   return useQuery({
@@ -36,6 +37,8 @@ export function useIncidentsQuery(filters?: {
   severity?: string;
   status?: string;
   service?: string;
+  page?: number;
+  page_size?: number;
 }) {
   return useQuery({
     queryKey: queryKeys.incidents(filters),
@@ -51,17 +54,25 @@ export function useIncidentDetailQuery(id: string) {
   });
 }
 
-export function useObservationsQuery(filters?: { kind?: string; service?: string }) {
+export function useObservationsQuery(filters?: {
+  kind?: string;
+  service?: string;
+  limit?: number;
+}) {
   return useQuery({
     queryKey: queryKeys.observations(filters),
     queryFn: ({ signal }) => fetchObservations(filters, signal),
   });
 }
 
-export function useRevisionsQuery(source?: string) {
+export function useRevisionsQuery(filters?: {
+  source?: string;
+  object_name?: string;
+  limit?: number;
+}) {
   return useQuery({
-    queryKey: queryKeys.revisions(source),
-    queryFn: ({ signal }) => fetchRevisions(source, signal),
+    queryKey: queryKeys.revisions(filters),
+    queryFn: ({ signal }) => fetchRevisions(filters, signal),
   });
 }
 
@@ -86,10 +97,10 @@ export function useAgentRunsQuery() {
   });
 }
 
-export function useHistoryQuery(entityId = "all") {
+export function useHistoryQuery(entityId = "all", limit = 20) {
   return useQuery({
-    queryKey: queryKeys.history(entityId),
-    queryFn: ({ signal }) => fetchHistory(entityId, signal),
+    queryKey: queryKeys.history(entityId, limit),
+    queryFn: ({ signal }) => fetchHistory(entityId, limit, signal),
   });
 }
 
@@ -97,6 +108,35 @@ export function usePlatformStatusQuery() {
   return useQuery({
     queryKey: queryKeys.platformStatus,
     queryFn: ({ signal }) => fetchPlatformStatus(signal),
+  });
+}
+
+export function usePlatformMetricsQuery() {
+  return useQuery({
+    queryKey: queryKeys.platformMetrics,
+    queryFn: ({ signal }) => fetchMetricsText(signal),
+  });
+}
+
+export function usePatchIncidentMutation(incidentId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: {
+      severity?: Severity;
+      severity_reason?: string;
+      request_review?: boolean;
+      actor: string;
+    }) =>
+      apiFetch(`/api/v1/incidents/${encodeURIComponent(incidentId)}`, {
+        method: "PATCH",
+        body,
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.incidents() });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.incidentDetail(incidentId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.history(incidentId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.history("all") });
+    },
   });
 }
 

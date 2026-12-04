@@ -2,6 +2,26 @@
 
 All notable modifications to `frontend/` are recorded here in reverse chronological order.
 
+## [2026-12-04] — `API_RESPONSE_ARCHITECTURE.md` Alignment, Total Counts & 20/Page Pagination
+- **Changed**:
+  - `frontend/src/lib/api.ts` — Propagates generated `X-Request-Id` header on every outgoing API request per `API_RESPONSE_ARCHITECTURE.md` §8.
+  - `frontend/src/lib/backend-adapter.ts` — Enforced `20` per page defaults (`page_size=20`, `limit=20`) across `/api/v1/incidents`, `/api/v1/observations`, `/api/v1/revisions`, and `/api/v1/history/{id}`; replaced hardcoded `primary_service: "ledger-service"` fallback on incident list items with summary-based inference (`"—"` when absent).
+  - `frontend/src/features/console/overview-view.tsx` — Displays `meta.pagination.total_items` (e.g. `901 total`) in the Total Incidents KPI card and Incidents header while showing page 1 (`20 per page`).
+  - `frontend/src/features/console/incidents-view.tsx` — Enforced server-side `20` per page with First/Previous/Next/Last buttons, direct page jump (`Page #`), range readout (`Showing 1–20 of 901`), and explicit badge when page-local filters are active.
+  - `frontend/src/features/console/{operations-views,governance-views,queries}.tsx` — Set default `limit=20` on Evidence, Changes, and Audit Trail, and added `entityId` + `limit` controls to Audit Trail.
+- **Verification**:
+  - `npx next typegen` (exit 0), `npx tsc --noEmit` (exit 0), `npm run lint` (exit 0), `npm run build` (exit 0, 20/20 routes).
+
+## [2026-12-04] — Full Postman Collection Parity (Pagination, Filters, Lifecycle Controls, Metrics)
+- **Changed**:
+  - `frontend/src/lib/{query-keys,backend-adapter,mock-adapter}.ts` & `frontend/src/features/console/queries.ts` — Added `page`/`page_size` pagination on `/api/v1/incidents`, `limit` + `service` on `/api/v1/observations`, `limit` + `object_name` on `/api/v1/revisions`, `PATCH /api/v1/incidents/{id}`, `GET /health/live`, and `GET /metrics`.
+  - `frontend/src/features/console/incidents-view.tsx` — Added status/severity/service filters, `page_size` selector (`10`, `20`, `50`), and `Previous`/`Next` pagination controls backed by `meta.pagination`.
+  - `frontend/src/features/console/operations-views.tsx` — Added `service` + `limit` (`20/50/100/200`) filters & cursor readout on `EvidenceView`, and `object_name` + `limit` filters & cursor readout on `ChangesView`.
+  - `frontend/src/features/console/incident-detail-view.tsx` — Added `PATCH` severity/request-review form, `Correct Attribution` form alongside Confirm/Decline, ladder selector on `Propose Plan`, `Approve`/`Reject`/`Escalate` plan controls, idempotency-key `Execute / Replay` + `New Key`, `Verify Recovered` / `Fail Verification`, and `Close Incident` with `budget_consumed`.
+  - `frontend/src/features/console/governance-views.tsx` — Added live `/metrics` Prometheus exposition card and `/api/backend/openapi.json` link on `PlatformView`.
+- **Verification**:
+  - `npx next typegen` (exit 0), `npx tsc --noEmit` (exit 0), `npm run lint` (exit 0), `npm run build` (exit 0, 20/20 routes).
+
 ## [2026-12-04] — Disable Mock Mode in `frontend/.env` for Live Backend
 - **Changed**:
   - `frontend/.env` — Set `NEXT_PUBLIC_MOCK_MODE=false` so the frontend routes requests through `/api/backend/*` to `BASE_API__URL` (`https://zqk6gw6k-8081.inc1.devtunnels.ms`).

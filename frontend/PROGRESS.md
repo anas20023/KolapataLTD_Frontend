@@ -164,3 +164,27 @@ Append date, changed paths, commands with exit codes, actual results and next ph
 - **Verification**:
   - `https://zqk6gw6k-8081.inc1.devtunnels.ms/health/ready` → `{"success":true,"data":{"status":"ready"}}`
 - **Next phase**: Complete `02-api-state` OpenAPI freeze & unit tests, then refine `03-overview-incidents` through `07-integration-tests`.
+
+### 2026-12-04 — Full Postman Collection Parity (Pagination, Filters, Lifecycle Controls, Metrics)
+- **Changed / added paths**:
+  - `frontend/src/lib/{query-keys,backend-adapter,mock-adapter}.ts`
+  - `frontend/src/features/console/{queries,incidents-view,operations-views,incident-detail-view,governance-views}.tsx`
+  - `frontend/changelog.md`
+- **Commands & results**:
+  - `npx next typegen` → exit 0
+  - `npx tsc --noEmit` → exit 0
+  - `npm run lint` → exit 0
+  - `npm run build` → exit 0 (20/20 routes built)
+- **Next phase**: Complete `02-api-state` OpenAPI freeze & unit tests, then refine `03-overview-incidents` through `07-integration-tests`.
+
+### 2026-12-04 — `API_RESPONSE_ARCHITECTURE.md` Alignment, Total Counts & 20/Page Pagination
+- **Changed / added paths**:
+  - `frontend/src/lib/{api,backend-adapter}.ts`
+  - `frontend/src/features/console/{queries,overview-view,incidents-view,operations-views,governance-views}.tsx`
+  - `frontend/changelog.md`
+- **Commands & results**:
+  - `npx next typegen` → exit 0
+  - `npx tsc --noEmit` → exit 0
+  - `npm run lint` → exit 0
+  - `npm run build` → exit 0 (20/20 routes built)
+- **Next phase**: Complete `02-api-state` OpenAPI freeze & unit tests, then refine `03-overview-incidents` through `07-integration-tests`.

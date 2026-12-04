@@ -30,6 +30,13 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { EmptyState, ErrorState, LoadingState } from "@/components/ui/state-blocks";
 import {
   Table,
@@ -44,6 +51,7 @@ import {
   useApprovalDecisionMutation,
   useApprovalsQuery,
   useHistoryQuery,
+  usePlatformMetricsQuery,
   usePlatformStatusQuery,
   useScenariosQuery,
 } from "@/features/console/queries";
@@ -317,7 +325,9 @@ export function AgentRunsView() {
 }
 
 export function AuditView() {
-  const historyQuery = useHistoryQuery("all");
+  const [entityId, setEntityId] = useState<string>("all");
+  const [limit, setLimit] = useState<number>(20);
+  const historyQuery = useHistoryQuery(entityId.trim() || "all", limit);
 
   if (historyQuery.isLoading) {
     return <LoadingState label="Loading audit trail..." rows={4} />;
@@ -327,17 +337,44 @@ export function AuditView() {
 
   return (
     <div className="space-y-5">
-      <div>
-        <h1 className="flex items-center gap-2 text-lg font-semibold tracking-tight">
-          <ScrollText className="size-4 text-primary" aria-hidden="true" />
-          Audit Trail
-        </h1>
-        <p className="text-xs text-muted-foreground">
-          Append-only attribution, refusal, approval, and execution history
-        </p>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h1 className="flex items-center gap-2 text-lg font-semibold tracking-tight">
+            <ScrollText className="size-4 text-primary" aria-hidden="true" />
+            Audit Trail
+          </h1>
+          <p className="text-xs text-muted-foreground">
+            Append-only attribution, refusal, approval, and execution history
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Input
+            value={entityId}
+            onChange={(e) => setEntityId(e.target.value)}
+            placeholder="Entity ID (all or INC-001)"
+            className="h-8 w-44 font-mono text-xs"
+            aria-label="Filter audit by entity ID"
+          />
+          <Select value={String(limit)} onValueChange={(v) => setLimit(Number(v ?? 20))}>
+            <SelectTrigger className="h-8 w-24 text-xs" aria-label="Audit limit">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="20">20</SelectItem>
+              <SelectItem value="50">50</SelectItem>
+              <SelectItem value="100">100</SelectItem>
+              <SelectItem value="200">200</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
       </div>
 
       <DataSourceBanner error={historyQuery.error} hasStaleData={items.length > 0} />
+
+      <div className="font-mono text-xs text-muted-foreground">
+        Showing {items.length} event(s) (limit {limit})
+      </div>
 
       {historyQuery.error && items.length === 0 ? (
         <ErrorState
@@ -456,6 +493,7 @@ export function ScenariosView() {
 
 export function PlatformView() {
   const platformQuery = usePlatformStatusQuery();
+  const metricsQuery = usePlatformMetricsQuery();
 
   if (platformQuery.isLoading) {
     return <LoadingState label="Loading platform health..." rows={3} />;
@@ -537,8 +575,16 @@ export function PlatformView() {
       </div>
 
       <Card>
-        <CardHeader>
-          <CardTitle className="text-base">API Replicas</CardTitle>
+        <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
+          <CardTitle className="text-base">API Replicas &amp; OpenAPI</CardTitle>
+          <a
+            href="/api/backend/openapi.json"
+            target="_blank"
+            rel="noreferrer"
+            className="font-mono text-xs text-primary hover:underline"
+          >
+            GET /openapi.json
+          </a>
         </CardHeader>
         <CardContent className="flex flex-wrap gap-3">
           {p.api_instances.map((inst) => (
@@ -547,6 +593,34 @@ export function PlatformView() {
               {inst.id}: {inst.status}
             </Badge>
           ))}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Prometheus Metrics (GET /metrics)</CardTitle>
+          <CardDescription className="text-xs">
+            Live OpenMetrics exposition from the backend
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          {metricsQuery.isLoading ? (
+            <LoadingState label="Loading /metrics..." rows={2} />
+          ) : metricsQuery.error ? (
+            <ErrorState
+              title="Unable to load /metrics"
+              message={
+                metricsQuery.error instanceof Error
+                  ? metricsQuery.error.message
+                  : "Metrics unavailable"
+              }
+              onRetry={() => void metricsQuery.refetch()}
+            />
+          ) : (
+            <pre className="overflow-x-auto rounded-md border border-border bg-muted/40 p-3 font-mono text-xs text-foreground">
+              {metricsQuery.data}
+            </pre>
+          )}
         </CardContent>
       </Card>
     </div>

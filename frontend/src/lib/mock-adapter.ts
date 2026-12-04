@@ -46,23 +46,56 @@ export async function handleMockRequest<T>(
   if (method === "GET" && pathname === "/observations") {
     const kind = searchParams.get("kind");
     const service = searchParams.get("service");
-    const items = MOCK_OBSERVATIONS.filter(
+    const limit = Number(searchParams.get("limit") ?? 50);
+    const filtered = MOCK_OBSERVATIONS.filter(
       (item) => (!kind || item.kind === kind) && (!service || item.service === service)
     );
-    return { items, total: items.length, next_cursor: null, source: "mock" } as T;
+    const items = filtered.slice(0, limit);
+    return {
+      items,
+      total: filtered.length,
+      next_cursor: filtered.length > limit ? items[items.length - 1]?.id ?? null : null,
+      source: "mock",
+      pagination: {
+        page_size: limit,
+        has_next: filtered.length > limit,
+        has_previous: false,
+        next_cursor: filtered.length > limit ? items[items.length - 1]?.id ?? null : null,
+      },
+    } as T;
   }
 
   if (method === "GET" && pathname === "/incidents") {
     const severity = searchParams.get("severity");
     const status = searchParams.get("status");
     const service = searchParams.get("service");
-    const items = incidentsState.filter(
+    const page = Math.max(1, Number(searchParams.get("page") ?? 1));
+    const pageSize = Math.max(1, Number(searchParams.get("page_size") ?? 20));
+    const filtered = incidentsState.filter(
       (inc) =>
         (!severity || inc.severity === severity) &&
         (!status || inc.status === status) &&
         (!service || inc.primary_service === service)
     );
-    return { items, total: items.length, next_cursor: null, source: "mock" } as T;
+    const total = filtered.length;
+    const totalPages = total > 0 ? Math.ceil(total / pageSize) : 0;
+    const start = (page - 1) * pageSize;
+    const items = filtered.slice(start, start + pageSize);
+    return {
+      items,
+      total,
+      next_cursor: null,
+      source: "mock",
+      pagination: {
+        page,
+        page_size: pageSize,
+        total_items: total,
+        total_pages: totalPages,
+        has_next: page < totalPages,
+        has_previous: page > 1,
+        next_cursor: null,
+      },
+    } as T;
   }
 
   if (method === "GET" && pathname.startsWith("/incidents/")) {
@@ -80,8 +113,56 @@ export async function handleMockRequest<T>(
 
   if (method === "GET" && pathname === "/revisions") {
     const source = searchParams.get("source");
-    const items = MOCK_REVISIONS.filter((r) => !source || r.source === source);
-    return { items, total: items.length, next_cursor: null, source: "mock" } as T;
+    const objectName = searchParams.get("object_name");
+    const limit = Number(searchParams.get("limit") ?? 50);
+    const filtered = MOCK_REVISIONS.filter(
+      (r) =>
+        (!source || r.source === source) &&
+        (!objectName || r.object_name.toLowerCase().includes(objectName.toLowerCase()))
+    );
+    const items = filtered.slice(0, limit);
+    return {
+      items,
+      total: filtered.length,
+      next_cursor: filtered.length > limit ? items[items.length - 1]?.id ?? null : null,
+      source: "mock",
+      pagination: {
+        page_size: limit,
+        has_next: filtered.length > limit,
+        has_previous: false,
+        next_cursor: filtered.length > limit ? items[items.length - 1]?.id ?? null : null,
+      },
+    } as T;
+  }
+
+  if (method === "PATCH" && pathname.startsWith("/incidents/")) {
+    const id = pathname.slice("/incidents/".length);
+    const body = (options.body ?? {}) as {
+      severity?: IncidentDetailDto["severity"];
+      severity_reason?: string;
+      request_review?: boolean;
+    };
+    incidentsState = incidentsState.map((inc) =>
+      inc.id === id
+        ? {
+            ...inc,
+            severity: body.severity ?? inc.severity,
+            severity_reason: body.severity_reason ?? inc.severity_reason,
+            status: body.request_review ? "NEEDS_REVIEW" : inc.status,
+            review_status: body.request_review ? "PENDING_REVIEW" : inc.review_status,
+            version: inc.version + 1,
+          }
+        : inc
+    );
+    const updated = incidentsState.find((i) => i.id === id);
+    if (!updated) {
+      throw new ApiError(404, {
+        error: "INCIDENT_NOT_FOUND",
+        message: `Incident ${id} was not found.`,
+        detail: "",
+      });
+    }
+    return updated as T;
   }
 
   if (method === "GET" && pathname.startsWith("/history/")) {

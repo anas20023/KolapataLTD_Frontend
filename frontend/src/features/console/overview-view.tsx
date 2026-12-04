@@ -67,6 +67,8 @@ export function OverviewView() {
 
   const services = servicesQuery.data?.items ?? [];
   const incidents = incidentsQuery.data?.items ?? [];
+  const totalIncidents = incidentsQuery.data?.total ?? incidents.length;
+  const incidentsPagination = incidentsQuery.data?.pagination;
   const edgeSlo = sloQuery.data?.items.find((s) => s.service_id === "gateway-edge");
   const alerts = alertsQuery.data?.items ?? [];
   const pendingApprovals = (approvalsQuery.data?.items ?? []).filter(
@@ -113,16 +115,16 @@ export function OverviewView() {
         <Card>
           <CardHeader className="pb-2">
             <CardDescription className="flex items-center justify-between text-xs">
-              <span>Active Incidents</span>
+              <span>Total Incidents</span>
               <ShieldAlert className="size-3.5 text-status-critical" aria-hidden="true" />
             </CardDescription>
             <CardTitle className="font-mono text-2xl tabular-nums">
-              {incidents.filter((i) => i.status !== "RESOLVED").length}
+              {totalIncidents.toLocaleString()}
             </CardTitle>
           </CardHeader>
           <CardContent className="text-xs text-muted-foreground">
-            {incidents.filter((i) => i.severity === "SEV-1").length} SEV-1 ·{" "}
-            {incidents.filter((i) => i.severity === "SEV-2").length} SEV-2
+            Page 1 ({incidents.length} shown) ·{" "}
+            {incidents.filter((i) => i.severity === "SEV-1").length} SEV-1 on page
           </CardContent>
         </Card>
 
@@ -222,17 +224,20 @@ export function OverviewView() {
           <div>
             <CardTitle className="flex items-center gap-2 text-base">
               <ShieldAlert className="size-4 text-primary" aria-hidden="true" />
-              Active Incidents
+              Incidents ({totalIncidents.toLocaleString()} total)
             </CardTitle>
             <CardDescription className="text-xs">
-              Correlated incidents with processing and human review status tracked separately
+              Showing {incidents.length} on page 1
+              {incidentsPagination?.total_pages
+                ? ` of ${incidentsPagination.total_pages} (${incidentsPagination.page_size} per page)`
+                : ""}
             </CardDescription>
           </div>
           <Link
             href="/incidents"
             className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
           >
-            View all
+            View all {totalIncidents.toLocaleString()}
             <ArrowUpRight className="size-3.5" aria-hidden="true" />
           </Link>
         </CardHeader>
