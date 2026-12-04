@@ -2,6 +2,14 @@
 
 All notable modifications to `frontend/` are recorded here in reverse chronological order.
 
+## [2026-12-04] — Table Cell Wrapping & Column Boundary Fix
+- **Root cause**: `TableCell` in `src/components/ui/table.tsx` enforced `whitespace-nowrap`, causing long summaries, routes, and user-agent strings to overflow past `max-w-*` bounds into adjacent columns.
+- **Changed**:
+  - `frontend/src/components/ui/table.tsx` — Changed `TableCell` default from `whitespace-nowrap` to `whitespace-normal break-words` with `p-2.5`.
+  - `frontend/src/features/console/{overview-view,incidents-view,governance-views}.tsx` & `frontend/src/features/auth/session-manager.tsx` — Added explicit wrapping (`min-w-[220px..260px]`, `max-w-*`, `leading-relaxed`) on prose/user-agent columns and `whitespace-nowrap` on short badge/ID/timestamp columns.
+- **Verification**:
+  - `npx next typegen` (exit 0), `npx tsc --noEmit` (exit 0), `npm run lint` (exit 0), `npm run build` (exit 0, 19/19 routes).
+
 ## [2026-12-04] — Evidence Readability, GitHub +/- Diffs, Console Icons & Next.js 16 Instant Fix
 - **Added**:
   - `frontend/src/features/console/github-diff.tsx` — GitHub-style unified & split line-by-line `+/-` diff viewer with `+N`/`-M` summary counts, dual line-number gutters, and red/green row tinting.

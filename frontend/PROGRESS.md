@@ -128,3 +128,15 @@ Append date, changed paths, commands with exit codes, actual results and next ph
   - `npm run lint` → exit 0
   - `npm run build` → exit 0 (19/19 routes built)
 - **Next phase**: Complete `02-api-state` OpenAPI freeze & unit tests, then refine `03-overview-incidents` through `07-integration-tests`.
+
+### 2026-12-04 — Table Cell Wrapping & Column Boundary Fix
+- **Changed / added paths**:
+  - `frontend/src/components/ui/table.tsx`
+  - `frontend/src/features/console/{overview-view,incidents-view,governance-views}.tsx`
+  - `frontend/src/features/auth/session-manager.tsx`, `frontend/changelog.md`
+- **Commands & results**:
+  - `npx next typegen` → exit 0
+  - `npx tsc --noEmit` → exit 0
+  - `npm run lint` → exit 0
+  - `npm run build` → exit 0 (19/19 routes built)
+- **Next phase**: Complete `02-api-state` OpenAPI freeze & unit tests, then refine `03-overview-incidents` through `07-integration-tests`.
