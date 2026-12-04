@@ -1,0 +1,46 @@
+# Frontend Changelog — CHA-BAGAN OPS AI
+
+All notable modifications to `frontend/` are recorded here in reverse chronological order.
+
+## [2026-12-04] — Documentation Rules, Changelog & Process Enforcement
+- **Added**:
+  - `frontend/devrules.md` — Frontend architecture, Next.js 16 `cacheComponents`, Prisma 7 + pooled PostgreSQL, `design-taste-frontend`, and post-modification logging rules.
+  - `frontend/changelog.md` — Chronological record of all frontend modifications.
+- **Updated**:
+  - `frontend/PROGRESS.md` — Logged the `P1017` pooled Postgres fix, schema push, and documentation additions.
+- **Verification**:
+  - `npx next typegen` (exit 0), `npx tsc --noEmit` (exit 0), `npm run lint` (exit 0), `npm run build` (exit 0).
+
+## [2026-12-04] — Fix Prisma `P1017` ConnectionClosed & Sync Schema to PostgreSQL
+- **Root cause**:
+  - `prisma.config.ts` did not import `"dotenv/config"`, so Prisma 7 CLI did not read `.env` (`pooled.db.prisma.io`) and the Better Auth tables had not been pushed yet.
+  - `src/lib/prisma.ts` cached a default `pg.Pool` without pooled-Postgres idle/keepalive settings or URL-change invalidation during `next dev` `.env` reloads.
+- **Changed**:
+  - `frontend/prisma.config.ts` — Added `import "dotenv/config";`.
+  - `frontend/src/lib/prisma.ts` — Configured `pg.Pool` (`max: 5`, `idleTimeoutMillis: 5000`, `connectionTimeoutMillis: 10000`, `keepAlive: true`, `allowExitOnIdle: true`, `pool.on("error")`) and `prismaUrl` cache check on `.env` reload.
+- **Database & Verification**:
+  - `npx prisma db push` → synced `user`, `session`, `account`, `verification` tables to `pooled.db.prisma.io:5432` (exit 0).
+  - `npx prisma generate` → regenerated Prisma Client `7.10.1` (exit 0).
+  - `npx tsc --noEmit` (exit 0), `npm run lint` (exit 0).
+
+## [2026-12-04] — Theme/Fonts Revision & PostgreSQL + Prisma + Better Auth
+- **Changed**:
+  - Swapped `@better-auth/mongo-adapter` + `mongodb` for `@prisma/client`, `@prisma/adapter-pg`, `pg`, `prisma`, and `@types/pg` in `frontend/package.json`.
+  - Revised `frontend/src/app/layout.tsx` and `frontend/src/app/globals.css` using `design-taste-frontend` (`Host_Grotesk` + `JetBrains_Mono`, `blue-black-cornflower` dark default, `cool-white-slate` light theme, `-0.03em` heading tracking).
+- **Added**:
+  - `frontend/prisma.config.ts`, `frontend/prisma/schema.prisma`, `frontend/src/lib/prisma.ts`.
+  - `frontend/src/lib/auth.ts`, `frontend/src/lib/auth-client.ts`, `frontend/src/app/api/auth/[...all]/route.ts`.
+  - `frontend/src/app/(auth)/{layout.tsx,login/page.tsx,register/page.tsx}` for Sign In and Create Account.
+  - `frontend/src/components/shell/auth-guard.tsx` + `<Suspense>` protection in `frontend/src/app/(console)/layout.tsx`.
+  - `frontend/src/features/auth/session-manager.tsx` mounted on `frontend/src/app/(console)/settings/page.tsx` and operator menu in `frontend/src/components/shell/top-bar.tsx`.
+- **Verification**:
+  - `npx prisma generate` (exit 0), `npx next typegen` (exit 0), `npx tsc --noEmit` (exit 0), `npm run lint` (exit 0), `npm run build` (exit 0, 17/17 routes).
+
+## [2026-12-04] — Phase 01 (`01-bootstrap-design`) Console Bootstrap
+- **Added / Changed**:
+  - Installed TanStack Query/Table, Zustand, `@xyflow/react`, Recharts, React Hook Form, Zod, `@hookform/resolvers`, Vitest, Testing Library, Playwright, `@types/node@^24`.
+  - Added 17 shadcn `base-nova` UI primitives plus `src/components/ui/state-blocks.tsx`.
+  - Built `src/components/providers.tsx`, `src/lib/{query-client,format}.ts`, `src/stores/ui.ts`, and `src/components/shell/{nav-items,sidebar,top-bar,console-shell,route-placeholder}.tsx`.
+  - Created `src/app/(console)/page.tsx` and placeholder routes for all 11 console destinations; ignored `.agents/**` in `eslint.config.mjs`.
+- **Verification**:
+  - `npx next typegen` (exit 0), `npx tsc --noEmit` (exit 0), `npm run lint` (exit 0), `npm run build` (exit 0, 15/15 routes).
