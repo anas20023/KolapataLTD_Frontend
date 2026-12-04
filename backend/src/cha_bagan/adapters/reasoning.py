@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import httpx2
 from google import genai
 from google.genai import types
 from google.genai.errors import APIError
@@ -206,7 +207,7 @@ class GeminiReasoningAdapter:
         base_url: str | None = None,
     ) -> None:
         self.api_key = api_key if api_key is not None else os.getenv("GEMINI_API_KEY", "")
-        self.model = model or os.getenv("GEMINI_MODEL") or "gemini-2.5-flash"
+        self.model = model or os.getenv("GEMINI_MODEL") or "gemini-3.5-flash-lite"
         self.base_url = base_url  # Retained only for backwards-compatible offline fallback tests
         self._client = client
         self._fallback = DeterministicRulesReasoningAdapter()
@@ -234,7 +235,7 @@ class GeminiReasoningAdapter:
                 ),
             )
             return {"adapter": "gemini", "model": self.model, "raw": getattr(resp, "text", "") or ""}
-        except (APIError, httpx.HTTPError, ValueError, RuntimeError, TimeoutError, OSError) as exc:
+        except (APIError, httpx.HTTPError, httpx2.HTTPError, ValueError, RuntimeError, TimeoutError, OSError) as exc:
             res = self._fallback.attribute_cause(context)
             res["fallback_reason"] = f"{type(exc).__name__}: {exc}"
             return res
@@ -440,7 +441,7 @@ class GeminiReasoningAdapter:
                     "rag_chunks": sorted(dispatcher.seen_rag_chunks),
                     "tokens_used": tokens_used,
                 }
-        except (APIError, httpx.HTTPError, ValueError, RuntimeError, TimeoutError, OSError) as exc:
+        except (APIError, httpx.HTTPError, httpx2.HTTPError, ValueError, RuntimeError, TimeoutError, OSError) as exc:
             return self._fallback.investigate(
                 dispatcher,
                 initial_summary=initial_summary,

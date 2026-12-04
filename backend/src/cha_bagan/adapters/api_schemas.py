@@ -2,8 +2,9 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from enum import StrEnum
+from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 def utc_now_iso() -> str:
@@ -80,18 +81,41 @@ ERROR_HTTP_STATUS: dict[ErrorCode, int] = {
 }
 
 
-class FrontendErrorBody(BaseModel):
-    error: str
-    message: str
-    detail: str = ""
-    fields: dict[str, str] | None = None
-
-
-class PaginatedResponse[T](BaseModel):
-    items: list[T]
-    total: int
+class PaginationMeta(BaseModel):
+    page: int | None = None
+    page_size: int
+    total_items: int | None = None
+    total_pages: int | None = None
+    has_next: bool
+    has_previous: bool
     next_cursor: str | None = None
-    source: str = "fixture"
+
+
+class ApiMeta(BaseModel):
+    request_id: str
+    timestamp: str
+    api_version: str = "v1"
+    pagination: PaginationMeta | None = None
+
+
+class ApiErrorBody(BaseModel):
+    code: ErrorCode
+    message: str
+    details: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class ApiResponse[T](BaseModel):
+    success: bool = True
+    data: T
+    meta: ApiMeta
+    error: None = None
+
+
+class ApiErrorResponse(BaseModel):
+    success: bool = False
+    data: None = None
+    meta: ApiMeta
+    error: ApiErrorBody
 
 
 class AppApiError(Exception):
@@ -99,13 +123,11 @@ class AppApiError(Exception):
         self,
         code: ErrorCode,
         message: str,
-        detail: str = "",
-        fields: dict[str, str] | None = None,
+        details: list[dict[str, Any]] | None = None,
         status_code: int | None = None,
     ) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
-        self.detail = detail or message
-        self.fields = fields
+        self.details = details or []
         self.status_code = status_code or ERROR_HTTP_STATUS.get(code, 500)

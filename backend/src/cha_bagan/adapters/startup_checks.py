@@ -123,7 +123,7 @@ def check_external_services(
 
 def _check_gemini(env: dict[str, str], emit: Callable[[str], None]) -> list[ServiceCheckResult]:
     api_key = env.get("GEMINI_API_KEY", "").strip()
-    model = env.get("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+    model = env.get("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
     if api_key:
         res = ServiceCheckResult("Gemini API", model, True, True, "GEMINI_API_KEY configured (never printed)")
         msg = f"[STARTUP] Gemini API ({model}): CONFIGURED"
