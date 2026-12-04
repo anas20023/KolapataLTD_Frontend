@@ -16,6 +16,14 @@ All phases initially NOT STARTED.
 ## Session log
 Append date, changed paths, commands with exit codes, actual results and next phase. Do not mark PASS without a real run.
 
+### 2026-12-04 — 900 Demo Incidents Seeded to Hosted PostgreSQL
+- **Changed / added paths**:
+  - `backend/src/cha_bagan/adapters/seed.py` (`DEMO_SCENARIO_TEMPLATES`, `seed_demo_incidents`, CLI `__main__`)
+  - `backend/tests/test_seed_900.py`
+- **Commands & results**:
+  - `ruff check` + `pytest backend\tests -v` → exit 0 (`43 passed in 3.74s`)
+  - `python -m cha_bagan.adapters.seed` → exit 0 (`Seeded 900 new demo incidents. Total incidents in DB: 901`)
+
 ### 2026-12-04 — P2 Slice 3: R11 Git Saga, R12 Verification & R14 Learning
 - **Changed / added paths**:
   - `backend/src/cha_bagan/domain/git_saga.py` (`analyze_gitops_context`, `plan_field_level_revert`, `run_git_remediation_saga`)
