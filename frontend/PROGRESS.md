@@ -15,6 +15,10 @@ All phases initially NOT STARTED.
 ## Session log
 Append date, changed paths, commands with exit codes, actual results and next phase. Do not mark PASS without a real run.
 
+### 2026-12-05 — Signed-In Playwright E2E Walkthrough (`localhost:3000` + Local Backend `:8010`)
+- **Verified**: Registered test operator on `/register` via Better Auth → redirected to `/` → verified live backend data rendering across `/incidents`, `/incidents/INC-001`, `/services`, `/topology`, `/scenarios`, `/platform`, and `/agent`.
+- **Observed**: Non-fatal React hydration warning (`Minified React error #418`) logged in `pageerror` during the run.
+
 ### 2026-12-05 — Frontend Setup, Live Backend Verification & Test Report
 - **Changed / added paths**:
   - `frontend/.env` (installed user-provided `.env`, gitignored)

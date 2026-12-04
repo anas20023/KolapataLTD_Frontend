@@ -16,6 +16,14 @@ All phases initially NOT STARTED.
 ## Session log
 Append date, changed paths, commands with exit codes, actual results and next phase. Do not mark PASS without a real run.
 
+### 2026-12-05 — Live Gemini Multi-Scenario Check (`B`/`C`/`Q`), `.env` Model Fix & Signed-In Playwright E2E
+- **Changed paths**:
+  - `backend/.env` (updated `GEMINI_MODEL=gemini-3.5-flash-lite` after live `B`/`C`/`Q` exposed `404 NOT_FOUND` on retired `gemini-2.5-flash`)
+- **Commands & results**:
+  - Live `POST /api/v1/scenarios/{B,C,Q}/runs` (`adapter="llm"`, `auto_investigate=true`): hit `gemini-3.5-flash-lite` free-tier 15 RPM (`429 RESOURCE_EXHAUSTED` / `503 UNAVAILABLE`) and verified graceful `rules-fallback` + `Scenario Q` prompt-injection detection (`suspected_prompt_injection`) → exit 0
+  - Signed-in Playwright E2E (`uvicorn :8010` + `next start :3000` on `http://localhost:3000`): registered via Better Auth → redirected to `/` → rendered `/incidents` (`INC-001`), `/incidents/INC-001` (`INC-001` + `payments-api`), `/services` (`payments-api`), `/topology` (`payments-api`), `/scenarios`, `/platform`, `/agent` (observed 1 non-fatal React hydration warning `#418`)
+  - Checked `docker --version` (`28.5.2`) & `docker compose version` (`v2.40.3-desktop.1`)
+
 ### 2026-12-05 — Contract Parity (`runs/{id}`, `runs/{id}/faults`, `slo/{id}`), Dynamic SLO/Verification Persistence & OpenAPI Freeze
 - **Changed / added paths**:
   - `backend/alembic/versions/0004_slo_configs_and_verification.py` (`0004_slo_verification`)
