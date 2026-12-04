@@ -16,6 +16,19 @@ All phases initially NOT STARTED.
 ## Session log
 Append date, changed paths, commands with exit codes, actual results and next phase. Do not mark PASS without a real run.
 
+### 2026-12-05 — Autonomous Incident Simulation & Response Architecture Update (Backend + Frontend Sync)
+- **Changed / added paths**:
+  - `backend/alembic/versions/0005_autonomous_config.py` (`AutonomousConfigRow`, revision `0005_autonomous_config`)
+  - `backend/src/cha_bagan/adapters/autonomous.py` (new: `SimulationWorker`, `MonitoringWorker`, `IncidentCommander`, `AutonomousOrchestrator`)
+  - `backend/src/cha_bagan/adapters/simulation.py` (`emit_healthy_baseline`, `inject_fault_blueprint`, `apply_simulated_remediation`, `emit_post_action_tick`, removed predetermined pre-action `POST-MET-001` recovery)
+  - `backend/src/cha_bagan/adapters/{db,live_telemetry,reasoning,tool_dispatcher,worker,api}.py` (`AutonomousConfigRow`, OTLP signal emitter, zero-leakage `get_controller_state`, correlation + hypothesis ranking in `DeterministicRulesReasoningAdapter`, `/api/v1/autonomous/{status,config,tick}` endpoints, background orchestrator lifespan hook)
+  - `backend/src/cha_bagan/domain/{guardrails,lifecycle,safety}.py` (fixed trailing comma tuple bug in `enforce_policy_guardrail`, explicit `L0` safety gate, `NEEDS_REVIEW -> ESCALATED` transition)
+  - `backend/tests/test_autonomous_system.py` (new end-to-end autonomous pipeline, autonomy policies L0–L3, simultaneous incidents, and 9-scenario autonomous matrix tests)
+  - `backend/docs/IMPLEMENTATION_REPORT.md`
+- **Commands & results**:
+  - `uv run --with ruff ruff check src tests` → exit 0 (`All checks passed!`)
+  - `$env:DATABASE_URL="sqlite:///:memory:"; uv run --with pytest --with pytest-asyncio pytest -q` → exit 0 (`60 passed, 1 skipped` — only `test_live_gemini_smoke_optional` skipped due to absent `GEMINI_API_KEY`)
+
 ### 2026-12-05 — Live Gemini Multi-Scenario Check (`B`/`C`/`Q`), `.env` Model Fix & Signed-In Playwright E2E
 - **Changed paths**:
   - `backend/.env` (updated `GEMINI_MODEL=gemini-3.5-flash-lite` after live `B`/`C`/`Q` exposed `404 NOT_FOUND` on retired `gemini-2.5-flash`)

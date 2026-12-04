@@ -466,6 +466,75 @@ export interface ScenarioRunResponseDto {
   agent_run: AgentRunDto | null;
 }
 
+export interface AutonomousStatusDto {
+  enabled: boolean;
+  mode: "randomized" | "sequential" | "scheduled" | "manual";
+  interval_seconds: number;
+  sequential_cursor: number;
+  logical_clock_utc: string;
+  last_fault_at: string | null;
+  cycle_count: number;
+  last_summary: string;
+  pending_monitoring_runs?: number;
+  active_simulation_runs?: number;
+  worker_thread_alive?: boolean;
+}
+
+export interface AutonomousTickResponseDto {
+  cycle: number;
+  simulator: {
+    sim_clock_utc: string;
+    baseline_count: number;
+    post_action_ticks: string[];
+    injected_run_id: string | null;
+  };
+  detected_incidents: string[];
+  commander: {
+    investigated: string[];
+    planned: string[];
+    executed: string[];
+    verified: string[];
+  };
+  outbox_processed: number;
+  summary: string;
+}
+
+export interface AutonomousFeedItemDto {
+  run_id: string;
+  incident_id: string;
+  summary: string;
+  severity: Severity;
+  status: IncidentStatus;
+  created_at: string;
+  attributed_cause: Record<string, unknown> | null;
+  agent_run: {
+    id: string;
+    adapter: string;
+    status: string;
+    steps_used: number;
+  } | null;
+  plan: {
+    id: string;
+    action: string;
+    target: string;
+    requires_approval: boolean;
+    approval_state: string;
+    rationale: string | null;
+  } | null;
+  action: {
+    id: string;
+    action: string;
+    status: string;
+    details: Record<string, unknown>;
+  } | null;
+  verification: {
+    recovered: boolean;
+    cause_removed: boolean;
+    symptom_resolved: boolean;
+    summary: string;
+  } | null;
+}
+
 export interface StreamEventDto {
   id: string;
   type: "incident.updated" | "alert.updated" | "platform.updated" | "heartbeat";

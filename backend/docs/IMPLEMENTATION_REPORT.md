@@ -67,3 +67,30 @@
 - **Remaining Live Operational Checks**:
   - Run an interactive signed-in browser E2E walkthrough (`frontend/` + live backend) across the full incident lifecycle.
   - Run live Gemini (`adapter="llm"`) verification across Scenarios `B`–`R` (beyond Scenario `A`) and live multi-replica Docker Compose failover (`infra/compose.yaml`) with `OutboxWorker` and `/api/v1/events` SSE.
+
+---
+
+## 5. Critical Architecture Update — Autonomous Incident Simulation & Response (2026-12-05)
+
+### Subsystem 1: Independent Simulation Worker (`adapters/simulation.py`, `adapters/autonomous.py`, `alembic/versions/0005_autonomous_config.py`)
+- Emits healthy baseline telemetry (`emit_healthy_baseline`) between faults and maintains logical simulation time (`sim_clock_utc`) inside `AutonomousConfigRow` and isolated `SimulationRunRow` records.
+- Injects blueprint faults (`inject_fault_blueprint`) in `randomized`, `sequential`, `scheduled`, or `manual` modes by replaying fixture metrics, logs, spans, and config revisions anchored to `sim_clock_utc` **without creating `Incident` rows or leaking answers**.
+- Transitioned remediation (`apply_simulated_remediation`) executes the Git field-level revert & pull-request Saga (`domain/git_saga.py`) and computes `post_action` telemetry dynamically from simulated environment state (`self_heal_active`, `persistent_fault`, `metastable_retry_storm`, or clean revert) rather than predetermined fixture outputs.
+
+### Subsystem 2: Continuous Monitoring Worker & Autonomous Incident Commander (`adapters/autonomous.py`, `adapters/worker.py`, `adapters/reasoning.py`)
+- **MonitoringWorker (`scan_and_detect`)**: Continuously evaluates raw telemetry (`pre_action` SLI counters, overflow/rate-limit flags, failed spans, error logs, latency, plus optional live Prometheus/Loki/Tempo polling in `live_telemetry.py`) blind to `scenario_ref` and creates deduplicated `DETECTED` incidents (`INC-AUTO-*`).
+- **IncidentCommander (`process_cycle`)**: Automatically dispatches bounded Gemini (`GeminiReasoningAdapter`) or deterministic fallback (`DeterministicRulesReasoningAdapter` with correlation + hypothesis ranking + reflection) investigations using Hybrid RAG (`search_knowledge`), enforces L0–L3 safety policies (`domain/safety.py` + fixed `enforce_policy_guardrail` in `domain/guardrails.py`), executes authorized idempotent actions (including human-approved unblocking for L1/L2 or `<30m` human-recency holds), and runs independent verification (`domain/verification.py`) over `post_action` telemetry.
+- **API & Frontend Integration**: Added `GET /api/v1/autonomous/status`, `POST /api/v1/autonomous/config`, and `POST /api/v1/autonomous/tick` in `adapters/api.py`, paired with UI controls in `frontend/src/features/console/governance-views.tsx`.
+
+### Scenario Coverage & Verification Evidence
+- **Static & Lint Gates**:
+  - `uv run --with ruff ruff check src tests` → **All checks passed!** (`exit 0`)
+  - `frontend`: `npx next typegen && npx tsc --noEmit && npm run lint && npm run build` → **`exit 0`** (19 routes)
+- **Integration Test Suite**:
+  - `$env:DATABASE_URL="sqlite:///:memory:"; uv run --with pytest --with pytest-asyncio pytest -q` → **60 passed, 1 skipped** (`test_live_gemini_smoke_optional` skipped without `GEMINI_API_KEY`), `exit 0` in `15.22s`.
+- **9 Supported Autonomous Scenarios (`test_all_nine_currently_supported_scenarios_autonomous_matrix`)**:
+  - **Auto-executed & Verified (`L3`)**: `D` (retry amplification), `I` (two competing changes ranked by UO), `Q` (prompt injection flagged & ignored, remediation verified) → `VERIFYING` (`recovered=True`).
+  - **Guardrail Held (`human_recency < 30m` / `EMERGENCY-`)**: `A`, `B`, `C`, `F` → `AWAITING_APPROVAL` (unblocks cleanly upon human approval to `VERIFYING` + `recovered=True`, verified end-to-end).
+  - **Safety / Output Escalation**: `G` (Argo CD `self_heal_ownership`), `R` (faulty LLM outputs rejected) → `ESCALATED`.
+- **Remaining Mandatory Scenarios (`E, H, J, K, L, M, N, O, P`) Coverage**:
+  - Covered by deterministic unit/fixture tests across `test_scenarios_a_to_h.py`, `test_p3_agent_and_i_to_r.py`, `test_r9_r10.py`, and `test_r11_r12_r14.py` (`E` single-pod `SEV-2`, `H` failed verification escalation, `J` delayed pool exhaustion, `K` non-Git feature_flag/k8s_audit, `L` mesh exoneration, `M` metastable retry storm, `N` gray latency, `O` alert storm, `P` sparse telemetry abstention), while `SUPPORTED_AUTONOMOUS_SCENARIOS` schedules the 9 core scenarios by default (`A–R` all loadable via manual/custom trigger).

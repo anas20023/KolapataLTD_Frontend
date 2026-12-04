@@ -2,6 +2,22 @@
 
 All notable modifications to `frontend/` are recorded here in reverse chronological order.
 
+## [2026-12-05] — Mapped Backend AI Actions, Agent Steps & Incidents in Prisma Schema
+- **Changed**:
+  - `frontend/prisma/schema.prisma` — Added 17 Prisma models mapped via `@@map(...)` to the backend SQLAlchemy/Alembic PostgreSQL tables (`incidents`, `simulation_runs`, `agent_runs`, `agent_steps`, `remediation_plans`, `saga_steps`, `autonomous_configs`, `platform_settings`, `verification_results`, `history_events`, `operator_corrections`, `observations`, `config_revisions`, `outbox_events`, `worker_heartbeats`, `slo_configs`, `idempotency_keys`).
+- **Verification**:
+  - `npx prisma validate` (exit 0), `npx prisma generate` (exit 0, Prisma Client `7.10.1`), `npx next typegen` (exit 0), `npx tsc --noEmit` (exit 0), `npm run lint` (exit 0), `npm run build` (exit 0, 19 routes).
+
+## [2026-12-05] — Envelope Alignment, Dashboard Speed Fix & Autonomous Ops Controls
+- **Changed**:
+  - `frontend/src/lib/backend-adapter.ts` & `frontend/src/lib/api.ts` — Added `fetchPaginatedList<T>()` to unwrap restored `{ success, data, meta: { pagination } }` arrays across list endpoints; added `fetchAutonomousStatus()`; raised request timeout to `30_000`ms.
+  - `frontend/src/app/api/backend/[...path]/route.ts` — Streamed `text/event-stream` upstream bodies directly for SSE.
+  - `frontend/src/features/shared/data-source-banner.tsx` — Distinguished `REQUEST_TIMEOUT` (`Stale Snapshot (Request Timeout)`) from `Backend 503`.
+  - `frontend/src/features/console/overview-view.tsx`, `frontend/src/lib/{query-client,events}.ts`, & `frontend/src/components/shell/top-bar.tsx` — Unblocked overview page rendering from `incidentsQuery`, disabled retries on timeouts/503s, and eliminated the 5s SSE/global invalidation loop.
+  - `frontend/src/types/api.ts`, `frontend/src/lib/{query-keys,mock-adapter}.ts`, `frontend/src/features/console/{queries,governance-views}.tsx` — Added `AutonomousStatusDto`, `AutonomousTickResponseDto`, hooks, mock handlers, and live Autonomous Simulator & Incident Commander panel on `PlatformView`.
+- **Verification**:
+  - `npx next typegen` (exit 0), `npx tsc --noEmit` (exit 0), `npm run lint` (exit 0), `npm run build` (exit 0, 19 routes).
+
 ## [2026-12-05] — P5 Backend Integration Sync (Unwrapped DTOs, Real Endpoints, Agent/Scenario Runs)
 - **Changed**:
   - `frontend/src/lib/backend-adapter.ts` — Replaced legacy `{ success, data, meta }` envelope & client-side mock-normalization workarounds with direct calls to P5 backend endpoints (`/api/v1/services`, `/api/v1/slo`, `/api/v1/topology`, `/api/v1/observations`, `/api/v1/revisions`, `/api/v1/incidents` with server-side `severity`/`status`/`service`/`page`/`page_size`, `/api/v1/incidents/{id}`, `/api/v1/history/{entity_id}` including `all`, `/api/v1/platform/status`, `/api/v1/approvals`, `/api/v1/agent/runs`, `/api/v1/agent/runs/{id}`, `/api/v1/alerts`, `/api/v1/scenarios`).

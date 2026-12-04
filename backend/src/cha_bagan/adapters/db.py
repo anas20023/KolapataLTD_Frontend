@@ -274,6 +274,21 @@ class SloConfigRow(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
 
 
+class AutonomousConfigRow(Base):
+    __tablename__ = "autonomous_configs"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    mode: Mapped[str] = mapped_column(String(32), default="sequential")
+    interval_seconds: Mapped[float] = mapped_column(Float, default=60.0)
+    sequential_cursor: Mapped[int] = mapped_column(Integer, default=0)
+    logical_clock_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
+    last_fault_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    cycle_count: Mapped[int] = mapped_column(Integer, default=0)
+    last_summary: Mapped[str] = mapped_column(Text, default="idle")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
+
+
 class VerificationResultRow(Base):
     __tablename__ = "verification_results"
 
@@ -1278,6 +1293,223 @@ class SqlAlchemyAuditStore:
             row.controller_state = state
             session.commit()
             return self._to_sim_run(row)
+
+    def get_autonomous_config(self) -> dict[str, Any]:
+        default_enabled = os.getenv("AUTONOMOUS_ENABLED", "true").lower() == "true"
+        default_mode = os.getenv("SIMULATOR_MODE", "sequential")
+        default_interval = float(os.getenv("SIMULATOR_INTERVAL_SECONDS", "60"))
+        with self._session_factory() as session:
+            row = session.get(AutonomousConfigRow, "global")
+            if row is None:
+                row = AutonomousConfigRow(
+                    id="global",
+                    enabled=default_enabled,
+                    mode=default_mode if default_mode in {"randomized", "sequential", "scheduled", "manual"} else "sequential",
+                    interval_seconds=default_interval,
+                    sequential_cursor=0,
+                    logical_clock_utc=datetime.now(UTC),
+                    last_fault_at=None,
+                    cycle_count=0,
+                    last_summary="initialized",
+                    updated_at=datetime.now(UTC),
+                )
+                session.add(row)
+                session.commit()
+            return self._to_auto_config(row)
+
+    def update_autonomous_config(
+        self,
+        *,
+        enabled: bool | None = None,
+        mode: str | None = None,
+        interval_seconds: float | None = None,
+        sequential_cursor: int | None = None,
+        logical_clock_utc: datetime | None = None,
+        last_fault_at: datetime | None = None,
+        cycle_count: int | None = None,
+        last_summary: str | None = None,
+    ) -> dict[str, Any]:
+        with self._session_factory() as session:
+            row = session.get(AutonomousConfigRow, "global")
+            if row is None:
+                self.get_autonomous_config()
+                row = session.get(AutonomousConfigRow, "global")
+            assert row is not None
+            if enabled is not None:
+                row.enabled = enabled
+            if mode is not None and mode in {"randomized", "sequential", "scheduled", "manual"}:
+                row.mode = mode
+            if interval_seconds is not None:
+                row.interval_seconds = max(1.0, float(interval_seconds))
+            if sequential_cursor is not None:
+                row.sequential_cursor = int(sequential_cursor)
+            if logical_clock_utc is not None:
+                row.logical_clock_utc = logical_clock_utc
+            if last_fault_at is not None:
+                row.last_fault_at = last_fault_at
+            if cycle_count is not None:
+                row.cycle_count = int(cycle_count)
+            if last_summary is not None:
+                row.last_summary = last_summary
+            row.updated_at = datetime.now(UTC)
+            session.commit()
+            return self._to_auto_config(row)
+
+    @staticmethod
+    def _to_auto_config(row: AutonomousConfigRow) -> dict[str, Any]:
+        lclock = row.logical_clock_utc.replace(tzinfo=UTC) if row.logical_clock_utc.tzinfo is None else row.logical_clock_utc
+        lf = None
+        if row.last_fault_at is not None:
+            lf_dt = row.last_fault_at.replace(tzinfo=UTC) if row.last_fault_at.tzinfo is None else row.last_fault_at
+            lf = lf_dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return {
+            "enabled": bool(row.enabled),
+            "mode": row.mode,
+            "interval_seconds": float(row.interval_seconds),
+            "sequential_cursor": int(row.sequential_cursor),
+            "logical_clock_utc": lclock,
+            "logical_clock_iso": lclock.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "last_fault_at": row.last_fault_at.replace(tzinfo=UTC) if (row.last_fault_at and row.last_fault_at.tzinfo is None) else row.last_fault_at,
+            "last_fault_at_iso": lf,
+            "cycle_count": int(row.cycle_count),
+            "last_summary": row.last_summary,
+        }
+
+    def list_simulations_by_status(self, statuses: list[str], limit: int = 50) -> list[dict[str, Any]]:
+        with self._session_factory() as session:
+            rows = session.scalars(
+                select(SimulationRunRow)
+                .where(SimulationRunRow.status.in_(statuses))
+                .order_by(SimulationRunRow.created_at.asc())
+                .limit(limit)
+            ).all()
+            return [self._to_sim_run(r) for r in rows]
+
+    def attach_incident_to_simulation(self, run_id: str, incident_id: str, status: str = "ACTIVE") -> dict[str, Any] | None:
+        with self._session_factory() as session:
+            row = session.get(SimulationRunRow, run_id)
+            if row is None:
+                return None
+            row.incident_id = incident_id
+            row.status = status
+            session.commit()
+            return self._to_sim_run(row)
+
+    def update_simulation_state(
+        self,
+        run_id: str,
+        *,
+        controller_state: dict[str, Any] | None = None,
+        phase: str | None = None,
+        sim_clock_utc: datetime | None = None,
+        status: str | None = None,
+    ) -> dict[str, Any] | None:
+        with self._session_factory() as session:
+            row = session.get(SimulationRunRow, run_id)
+            if row is None:
+                return None
+            if controller_state is not None:
+                row.controller_state = controller_state
+            if phase is not None:
+                row.phase = phase
+            if sim_clock_utc is not None:
+                row.sim_clock_utc = sim_clock_utc
+            if status is not None:
+                row.status = status
+            session.commit()
+            return self._to_sim_run(row)
+
+    def list_incidents_by_statuses(self, statuses: list[IncidentStatus], limit: int = 50) -> list[Incident]:
+        values = [s.value for s in statuses]
+        with self._session_factory() as session:
+            rows = session.scalars(
+                select(IncidentRow)
+                .where(IncidentRow.status.in_(values))
+                .order_by(IncidentRow.id.asc())
+                .limit(limit)
+            ).all()
+            return [self._to_incident(r) for r in rows]
+
+    def get_autonomous_feed(self, limit: int = 10) -> list[dict[str, Any]]:
+        with self._session_factory() as session:
+            sims = session.scalars(
+                select(SimulationRunRow)
+                .where(SimulationRunRow.incident_id != "")
+                .order_by(SimulationRunRow.created_at.desc())
+                .limit(limit)
+            ).all()
+            feed: list[dict[str, Any]] = []
+            for sim in sims:
+                inc = session.get(IncidentRow, sim.incident_id)
+                if inc is None:
+                    continue
+                ag = session.scalars(
+                    select(AgentRunRow)
+                    .where(AgentRunRow.incident_id == inc.id)
+                    .order_by(AgentRunRow.started_at.desc())
+                ).first()
+                plan = session.scalars(
+                    select(RemediationPlanRow)
+                    .where(RemediationPlanRow.incident_id == inc.id)
+                    .order_by(RemediationPlanRow.version.desc())
+                ).first()
+                saga = session.scalars(
+                    select(SagaStepRow)
+                    .where(SagaStepRow.incident_id == inc.id)
+                    .order_by(SagaStepRow.step_order.desc())
+                ).first()
+                ver = session.scalars(
+                    select(VerificationResultRow)
+                    .where(VerificationResultRow.incident_id == inc.id)
+                    .order_by(VerificationResultRow.created_at.desc())
+                ).first()
+                ts = sim.created_at.replace(tzinfo=UTC) if sim.created_at.tzinfo is None else sim.created_at
+                feed.append(
+                    {
+                        "run_id": sim.id,
+                        "incident_id": inc.id,
+                        "summary": inc.summary,
+                        "severity": inc.severity,
+                        "status": inc.status,
+                        "created_at": ts.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        "attributed_cause": inc.attributed_cause,
+                        "agent_run": {
+                            "id": ag.id,
+                            "adapter": ag.adapter,
+                            "status": ag.status,
+                            "steps_used": ag.steps_used,
+                        }
+                        if ag
+                        else None,
+                        "plan": {
+                            "id": plan.id,
+                            "action": (plan.actions[0].get("action") if plan.actions else plan.ladder_level),
+                            "target": (plan.actions[0].get("target") if plan.actions else ""),
+                            "requires_approval": plan.requires_approval,
+                            "approval_state": plan.approval_state,
+                            "rationale": plan.rationale,
+                        }
+                        if plan
+                        else None,
+                        "action": {
+                            "id": saga.id,
+                            "action": saga.action,
+                            "status": saga.status,
+                            "details": saga.details,
+                        }
+                        if saga
+                        else None,
+                        "verification": {
+                            "recovered": ver.recovered,
+                            "cause_removed": ver.cause_removed,
+                            "symptom_resolved": ver.symptom_resolved,
+                            "summary": ver.summary,
+                        }
+                        if ver
+                        else None,
+                    }
+                )
+            return feed
 
     @staticmethod
     def _to_verification(row: VerificationResultRow) -> dict[str, Any]:

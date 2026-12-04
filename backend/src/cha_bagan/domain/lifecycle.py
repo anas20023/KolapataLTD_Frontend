@@ -20,7 +20,7 @@ ALLOWED_TRANSITIONS: dict[IncidentStatus, set[IncidentStatus]] = {
     IncidentStatus.DETECTED: {IncidentStatus.ATTRIBUTING},
     IncidentStatus.ATTRIBUTING: {IncidentStatus.ATTRIBUTED, IncidentStatus.NEEDS_REVIEW},
     IncidentStatus.ATTRIBUTED: {IncidentStatus.PLANNING},
-    IncidentStatus.NEEDS_REVIEW: {IncidentStatus.ATTRIBUTING},
+    IncidentStatus.NEEDS_REVIEW: {IncidentStatus.ATTRIBUTING, IncidentStatus.ESCALATED},
     IncidentStatus.PLANNING: {
         IncidentStatus.AWAITING_APPROVAL,
         IncidentStatus.EXECUTING,

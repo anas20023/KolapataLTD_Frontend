@@ -5,6 +5,8 @@ import {
   fetchAgentRuns,
   fetchAlerts,
   fetchApprovals,
+  fetchAutonomousFeed,
+  fetchAutonomousStatus,
   fetchHistory,
   fetchIncidentDetail,
   fetchIncidents,
@@ -20,6 +22,8 @@ import {
 import { queryKeys } from "@/lib/query-keys";
 import type {
   AgentRunDto,
+  AutonomousStatusDto,
+  AutonomousTickResponseDto,
   AutonomyLevel,
   PlatformStatusDto,
   ScenarioRunResponseDto,
@@ -200,6 +204,64 @@ export function usePlatformMetricsQuery() {
   });
 }
 
+export function useAutonomousStatusQuery() {
+  return useQuery({
+    queryKey: queryKeys.autonomousStatus,
+    queryFn: ({ signal }) => fetchAutonomousStatus(signal),
+    refetchInterval: 5_000,
+  });
+}
+
+export function useAutonomousFeedQuery(limit = 15) {
+  return useQuery({
+    queryKey: queryKeys.autonomousFeed,
+    queryFn: ({ signal }) => fetchAutonomousFeed(limit, signal),
+    refetchInterval: 5_000,
+  });
+}
+
+export function useUpdateAutonomousConfigMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: {
+      enabled?: boolean;
+      mode?: "randomized" | "sequential" | "scheduled" | "manual";
+      interval_seconds?: number;
+    }) =>
+      apiFetch<AutonomousStatusDto>("/api/v1/autonomous/config", {
+        method: "POST",
+        body,
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.autonomousStatus });
+    },
+  });
+}
+
+export function useTriggerAutonomousTickMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: {
+      emit_baseline?: boolean;
+      force_inject?: boolean;
+      scenario_id?: string | null;
+    }) =>
+      apiFetch<AutonomousTickResponseDto>("/api/v1/autonomous/tick", {
+        method: "POST",
+        body,
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.autonomousStatus });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.autonomousFeed });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.incidents() });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.agentRuns });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.approvals });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.history("all") });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.platformStatus });
+    },
+  });
+}
+
 export function usePatchIncidentMutation(incidentId: string) {
   const queryClient = useQueryClient();
   return useMutation({
@@ -299,6 +361,7 @@ export function useApprovalDecisionMutation() {
     },
     onSuccess: (_data, vars) => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.approvals });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.autonomousFeed });
       void queryClient.invalidateQueries({ queryKey: queryKeys.incidents() });
       void queryClient.invalidateQueries({
         queryKey: queryKeys.incidentDetail(vars.incidentId),

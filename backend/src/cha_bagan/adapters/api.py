@@ -27,6 +27,7 @@ from cha_bagan.adapters.api_schemas import (
     PaginationMeta,
     utc_now_iso,
 )
+from cha_bagan.adapters.autonomous import AutonomousOrchestrator
 from cha_bagan.adapters.db import (
     SqlAlchemyAuditStore,
     compute_action_digest,
@@ -41,6 +42,7 @@ from cha_bagan.adapters.reasoning import (
 from cha_bagan.adapters.seed import seed_from_fixtures
 from cha_bagan.adapters.simulation import (
     SCENARIO_CATALOG,
+    apply_simulated_remediation,
     infer_scenario_from_seed,
     start_simulation_run,
 )
@@ -230,6 +232,18 @@ class ScenarioRunRequest(BaseModel):
     seed_incident_id: str | None = None
     adapter: str = Field(default="llm", pattern="^(llm|rules|fault)$")
     auto_investigate: bool = Field(default=True)
+
+
+class AutonomousConfigRequest(BaseModel):
+    enabled: bool | None = None
+    mode: str | None = Field(default=None, pattern="^(randomized|sequential|scheduled|manual)$")
+    interval_seconds: float | None = Field(default=None, ge=1.0, le=3600.0)
+
+
+class AutonomousTickRequest(BaseModel):
+    emit_baseline: bool = True
+    force_inject: bool = False
+    scenario_id: str | None = None
 
 
 class SloPatchRequest(BaseModel):
@@ -467,6 +481,7 @@ def create_app(
     database_url: str | None = None,
     seed: bool = True,
     gemini_client: Any = None,
+    autonomous: bool | None = None,
 ) -> FastAPI:
     db_url = database_url or load_database_url()
     is_explicit = database_url is not None
@@ -474,6 +489,8 @@ def create_app(
     if is_explicit and seed:
         seed_from_fixtures(store)
     rag_index = HybridKnowledgeIndex()
+    orchestrator = AutonomousOrchestrator(store, rag_index=rag_index, gemini_client=gemini_client)
+    run_auto = autonomous if autonomous is not None else (not is_explicit and os.getenv("AUTONOMOUS_ENABLED", "true").lower() == "true")
 
     @asynccontextmanager
     async def lifespan(fastapi_app: FastAPI):  # type: ignore[no-untyped-def]
@@ -484,9 +501,17 @@ def create_app(
             raise RuntimeError(f"PostgreSQL connection failed on startup: {db_check.reason}")
         store.ensure_schema()
         store.get_platform_settings()
+        store.get_autonomous_config()
         if seed:
             seed_from_fixtures(store)
-        yield
+        if run_auto:
+            poll_s = float(os.getenv("AUTONOMOUS_POLL_SECONDS", "5"))
+            orchestrator.start_background(poll_interval_s=poll_s)
+        try:
+            yield
+        finally:
+            if run_auto:
+                orchestrator.stop_background()
 
     app = FastAPI(
         title="CHA-BAGAN OPS AI",
@@ -501,6 +526,7 @@ def create_app(
     app.state.store = store
     app.state.rag_index = rag_index
     app.state.gemini_client = gemini_client
+    app.state.orchestrator = orchestrator
 
     app.add_middleware(
         CORSMiddleware,
@@ -1132,6 +1158,18 @@ def create_app(
             transition_incident(inc, IncidentStatus.EXECUTING)
 
         act_id = f"ACT-{uuid.uuid4().hex[:6]}"
+        sim_transition = (
+            apply_simulated_remediation(
+                store,
+                sim,
+                action=body.action,
+                target=body.target,
+                actor=body.actor,
+                now_utc=now,
+            )
+            if sim is not None
+            else None
+        )
         with trace_stage("remediate.action", {"incident_id": incident_id, "action": body.action}):
             outcome = execute_idempotent_action(
                 incident_id=incident_id,
@@ -1139,7 +1177,14 @@ def create_app(
                 actor=body.actor,
                 now_utc=now,
                 applied_keys={},
-                executor=lambda: {"action_id": act_id, "action": body.action, "target": body.target, "status": "applied", "digest": req_digest},
+                executor=lambda: {
+                    "action_id": act_id,
+                    "action": body.action,
+                    "target": body.target,
+                    "status": "applied",
+                    "digest": req_digest,
+                    "git_pr": sim_transition.get("git_pr") if sim_transition else None,
+                },
                 event_id=f"EVT-{uuid.uuid4().hex[:8]}",
             )
         store.save_idempotency_result(body.idempotency_key, outcome.result)
@@ -1151,14 +1196,17 @@ def create_app(
                 "step_order": 1,
                 "action": body.action,
                 "status": "COMPLETED",
-                "details": {"idempotency_key": body.idempotency_key, "target": body.target, "digest": req_digest},
+                "details": {
+                    "idempotency_key": body.idempotency_key,
+                    "target": body.target,
+                    "digest": req_digest,
+                    "git_pr": sim_transition.get("git_pr") if sim_transition else None,
+                },
             }
         )
         store.append_history(outcome.history_event)
         transition_incident(inc, IncidentStatus.VERIFYING)
         store.save_incident(inc)
-        if sim is not None:
-            store.advance_simulation_phase(sim["id"], "post_action")
         store.enqueue_outbox(
             f"evt_{uuid.uuid4().hex[:12]}",
             "incident.updated",
@@ -1625,6 +1673,71 @@ def create_app(
             )
         )
         return _ok(request, {**updated, "sim_clock_utc": updated["sim_clock_utc"].strftime("%Y-%m-%dT%H:%M:%SZ")})
+
+    @v1.get("/autonomous/status", tags=["Platform"], response_model=ApiResponse[dict[str, Any]], summary="Get autonomous simulator & incident commander status")
+    def get_autonomous_status(request: Request = None) -> dict[str, Any]:  # type: ignore[assignment]
+        cfg = store.get_autonomous_config()
+        monitoring = store.list_simulations_by_status(["MONITORING"], limit=20)
+        active = store.list_simulations_by_status(["ACTIVE"], limit=20)
+        return _ok(
+            request,
+            {
+                "enabled": cfg["enabled"],
+                "mode": cfg["mode"],
+                "interval_seconds": cfg["interval_seconds"],
+                "sequential_cursor": cfg["sequential_cursor"],
+                "logical_clock_utc": cfg["logical_clock_iso"],
+                "last_fault_at": cfg["last_fault_at_iso"],
+                "cycle_count": cfg["cycle_count"],
+                "last_summary": cfg["last_summary"],
+                "pending_monitoring_runs": len(monitoring),
+                "active_simulation_runs": len(active),
+                "worker_thread_alive": bool(orchestrator._thread and orchestrator._thread.is_alive()),
+            },
+        )
+
+    @v1.post("/autonomous/config", tags=["Platform"], response_model=ApiResponse[dict[str, Any]], summary="Configure autonomous simulator & commander")
+    def update_autonomous_config(body: AutonomousConfigRequest, request: Request = None) -> dict[str, Any]:  # type: ignore[assignment]
+        updated = store.update_autonomous_config(
+            enabled=body.enabled,
+            mode=body.mode,
+            interval_seconds=body.interval_seconds,
+        )
+        return _ok(
+            request,
+            {
+                "enabled": updated["enabled"],
+                "mode": updated["mode"],
+                "interval_seconds": updated["interval_seconds"],
+                "sequential_cursor": updated["sequential_cursor"],
+                "logical_clock_utc": updated["logical_clock_iso"],
+                "last_fault_at": updated["last_fault_at_iso"],
+                "cycle_count": updated["cycle_count"],
+                "last_summary": updated["last_summary"],
+            },
+        )
+
+    @v1.get("/autonomous/feed", tags=["Platform"], response_model=ApiResponse[list[dict[str, Any]]], summary="List recent autonomous incidents, AI actions, and approvals")
+    def get_autonomous_feed(
+        limit: int = Query(default=10, ge=1, le=50),
+        request: Request = None,  # type: ignore[assignment]
+    ) -> dict[str, Any]:
+        eff_limit = limit if isinstance(limit, int) else 10
+        items = store.get_autonomous_feed(limit=eff_limit)
+        pag = PaginationMeta(page=1, page_size=eff_limit, total_items=len(items), total_pages=1, has_next=False, has_previous=False)
+        return _ok(request, items, pagination=pag)
+
+    @v1.post("/autonomous/tick", tags=["Platform"], response_model=ApiResponse[dict[str, Any]], summary="Execute one deterministic autonomous simulator + monitor + commander cycle")
+    def trigger_autonomous_tick(body: AutonomousTickRequest | None = None, request: Request = None) -> dict[str, Any]:  # type: ignore[assignment]
+        req_b = body or AutonomousTickRequest()
+        if req_b.scenario_id and req_b.scenario_id.upper() not in {s["id"] for s in SCENARIO_CATALOG}:
+            raise AppApiError(ErrorCode.RESOURCE_NOT_FOUND, f"Unknown scenario '{req_b.scenario_id}'.")
+        res = orchestrator.run_once(
+            emit_baseline=req_b.emit_baseline,
+            force_inject=req_b.force_inject,
+            scenario_id=req_b.scenario_id,
+        )
+        return _ok(request, res)
 
     app.include_router(v1)
     return app

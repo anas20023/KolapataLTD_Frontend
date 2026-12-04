@@ -222,3 +222,32 @@ Append date, changed paths, commands with exit codes, actual results and next ph
   - `npm run build` → exit 0
 - **Note**: `backend/` was read-only and unmodified.
 - **Next phase**: Complete `02-api-state` OpenAPI freeze & unit tests, then refine `03-overview-incidents` through `07-integration-tests`.
+
+### 2026-12-05 — Envelope Sync, Dashboard Latency Fix & Autonomous Ops UI
+- **Changed / added paths**:
+  - `frontend/src/app/api/backend/[...path]/route.ts`
+  - `frontend/src/lib/{api,backend-adapter,events,mock-adapter,query-client,query-keys}.ts`
+  - `frontend/src/types/api.ts`, `frontend/src/components/shell/top-bar.tsx`
+  - `frontend/src/features/shared/data-source-banner.tsx`
+  - `frontend/src/features/console/{queries,overview-view,governance-views}.tsx`
+  - `frontend/changelog.md`
+- **Commands & results**:
+  - `npx next typegen` → exit 0
+  - `npx tsc --noEmit` → exit 0
+  - `npm run lint` → exit 0
+  - `npm run build` → exit 0 (19 static/partial + dynamic routes)
+- **Next phase**: Run live full-stack walkthrough with autonomous backend (`alembic upgrade head` + `uvicorn` + `next start`).
+
+### 2026-12-05 — Shared Prisma Schema Mapping for Agent Steps, AI Actions & Incidents
+- **Changed / added paths**:
+  - `frontend/prisma/schema.prisma` (17 mapped models via `@@map(...)` to shared PostgreSQL tables)
+  - `frontend/src/generated/prisma/` (regenerated via `npx prisma generate`)
+  - `frontend/changelog.md`
+- **Commands & results**:
+  - `npx prisma validate` → exit 0
+  - `npx prisma generate` → exit 0 (`7.10.1`)
+  - `npx next typegen` → exit 0
+  - `npx tsc --noEmit` → exit 0
+  - `npm run lint` → exit 0
+  - `npm run build` → exit 0 (19 routes)
+- **Next phase**: Run live full-stack walkthrough with autonomous backend (`alembic upgrade head` + `uvicorn` + `next start`).

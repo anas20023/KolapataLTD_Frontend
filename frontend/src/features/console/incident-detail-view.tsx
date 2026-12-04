@@ -104,9 +104,9 @@ export function IncidentDetailView({ id }: { id: string }) {
 
   // Plan, approval, execution, verification, closure state
   const [ladderLevel, setLadderLevel] = useState("roll_back");
-  const [planIdInput, setPlanIdInput] = useState("PLAN-001");
+  const [planIdInput, setPlanIdInput] = useState("");
   const [approvalRationale, setApprovalRationale] = useState("");
-  const [verifyNote, setVerifyNote] = useState("Edge SLI recovered to 99.95%");
+  const [verifyNote, setVerifyNote] = useState("Checked post-action telemetry recovery");
   const [budgetConsumed, setBudgetConsumed] = useState("0.0164");
   const [lastIdempotencyKey, setLastIdempotencyKey] = useState<string>(() =>
     createIdempotencyKey(`action:${id}`)
@@ -581,283 +581,483 @@ export function IncidentDetailView({ id }: { id: string }) {
         </TabsContent>
 
         <TabsContent value="plan" className="space-y-4">
-          <Card>
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2 text-sm">
-                <Play className="size-4 text-primary" aria-hidden="true" />
-                Incident Lifecycle Controls (Postman /api/v1)
-              </CardTitle>
-              <CardDescription className="text-xs">
-                Plan → Approve/Reject/Escalate → Idempotent Execute/Replay → Verify → Close
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4 text-xs">
-              <div className="flex flex-wrap items-center gap-2">
-                <Select value={ladderLevel} onValueChange={(v) => setLadderLevel(v ?? "roll_back")}>
-                  <SelectTrigger className="h-8 w-44 text-xs" aria-label="Ladder level">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="retry_backoff">retry_backoff</SelectItem>
-                    <SelectItem value="refresh">refresh</SelectItem>
-                    <SelectItem value="circuit_break">circuit_break</SelectItem>
-                    <SelectItem value="fallback">fallback</SelectItem>
-                    <SelectItem value="roll_back">roll_back</SelectItem>
-                    <SelectItem value="quarantine">quarantine</SelectItem>
-                    <SelectItem value="escalate">escalate</SelectItem>
-                  </SelectContent>
-                </Select>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={planMutation.isPending}
-                  onClick={() =>
-                    void runCommand("Propose plan", () =>
-                      planMutation.mutateAsync({
-                        ladder_level: ladderLevel,
-                        action: ladderLevel,
-                        target:
-                          primaryCandidate?.target_id ?? "DestinationRule/ledger-service",
-                        actor,
-                      })
-                    )
-                  }
-                >
-                  Propose Plan
-                </Button>
-              </div>
+          {(() => {
+            const effectivePlanId = planIdInput.trim() || inc.plan?.id || "";
+            const effectiveTarget =
+              inc.plan?.target_id ??
+              primaryCandidate?.target_id ??
+              "DestinationRule/ledger-service";
+            const isVerified = Boolean(
+              inc.verification?.cause_removed && inc.verification?.symptom_resolved
+            );
 
-              <div className="flex flex-col gap-2 border-t border-border pt-3 sm:flex-row sm:items-center">
-                <Input
-                  value={planIdInput}
-                  onChange={(e) => setPlanIdInput(e.target.value)}
-                  placeholder="plan_id (e.g. PLAN-001)"
-                  className="h-8 w-36 font-mono text-xs"
-                  aria-label="Plan ID"
-                />
-                <Input
-                  value={approvalRationale}
-                  onChange={(e) => setApprovalRationale(e.target.value)}
-                  placeholder="Approval / rejection rationale..."
-                  className="h-8 text-xs"
-                  aria-label="Approval rationale"
-                />
-                <div className="flex shrink-0 flex-wrap gap-2">
-                  <Button
-                    type="button"
-                    size="sm"
-                    disabled={approvalMutation.isPending}
-                    onClick={() =>
-                      void runCommand("Approve plan", () =>
-                        approvalMutation.mutateAsync({
-                          incidentId: inc.id,
-                          planId: planIdInput,
-                          decision: "approve",
-                          actor,
-                          rationale: approvalRationale || "Approved in console",
-                        })
-                      )
-                    }
-                  >
-                    Approve
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
+            const stageGuidance: Record<string, { badge: string; text: string }> = {
+              DETECTED: {
+                badge: "Step 1 · Investigation",
+                text: "Run AI investigation or confirm a root cause in Attribution before planning a fix.",
+              },
+              ATTRIBUTING: {
+                badge: "Step 1 · Investigation",
+                text: "Root-cause analysis is in progress. Review evidence or re-run the AI agent.",
+              },
+              NEEDS_REVIEW: {
+                badge: "Step 1 · Review Required",
+                text: "Evidence is incomplete or declined. Confirm root cause in Attribution to proceed.",
+              },
+              ATTRIBUTED: {
+                badge: "Step 2 · Create Plan",
+                text: "Root cause is confirmed. Choose a safe mitigation action below to run safety checks.",
+              },
+              PLANNING: {
+                badge: "Step 2 · Create Plan",
+                text: "Choose a remediation strategy below to generate a plan and evaluate safety guards.",
+              },
+              AWAITING_APPROVAL: {
+                badge: "Step 3 · Human Approval Needed",
+                text: `A safety guardrail or autonomy policy paused ${effectivePlanId || "this plan"}. Approve, reject, or escalate below.`,
+              },
+              EXECUTING: {
+                badge: "Step 4 · Ready to Execute",
+                text: `Plan ${effectivePlanId || ""} is approved. Run the remediation action below.`,
+              },
+              VERIFYING: {
+                badge: isVerified ? "Step 5 · Verified & Ready to Close" : "Step 5 · Verify Recovery",
+                text: isVerified
+                  ? "Post-action telemetry confirms the service recovered. Close the incident to archive it."
+                  : "Action ran. Check post-action telemetry to confirm cause removal and SLI recovery.",
+              },
+              RESOLVED: {
+                badge: "Resolved",
+                text: "Incident is closed and recorded in audit history. Reopen only if errors return.",
+              },
+              ESCALATED: {
+                badge: "Escalated",
+                text: "Blocked by safety/GitOps ownership or failed verification. Resume planning once resolved externally.",
+              },
+            };
+
+            const guide = stageGuidance[inc.status] ?? {
+              badge: inc.status,
+              text: "Follow the next highlighted step below.",
+            };
+
+            return (
+              <Card>
+                <CardHeader className="pb-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <CardTitle className="flex items-center gap-2 text-sm">
+                      <Play className="size-4 text-primary" aria-hidden="true" />
+                      Remediation Workflow
+                    </CardTitle>
+                    <Badge variant="outline" className="font-mono text-[11px]">
+                      {guide.badge}
+                    </Badge>
+                  </div>
+                  <CardDescription className="text-xs">{guide.text}</CardDescription>
+                </CardHeader>
+
+                <CardContent className="space-y-4 text-xs">
+                  {(inc.status === "DETECTED" ||
+                    inc.status === "ATTRIBUTING" ||
+                    inc.status === "NEEDS_REVIEW") && (
+                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/20 p-3">
+                      <div>
+                        <p className="font-medium text-foreground">Run AI Investigation</p>
+                        <p className="text-muted-foreground">
+                          Inspects metrics, logs, traces, and config changes to propose a cause.
+                        </p>
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={startAgentMutation.isPending}
+                        onClick={() =>
+                          void runCommand("Start AI investigation", () =>
+                            startAgentMutation.mutateAsync({
+                              incident_id: id,
+                              adapter: "llm",
+                            })
+                          )
+                        }
+                      >
+                        Run AI Agent
+                      </Button>
+                    </div>
+                  )}
+
+                  {(inc.status === "ATTRIBUTED" || inc.status === "PLANNING") && (
+                    <div className="space-y-2 rounded-lg border border-primary/30 bg-primary/5 p-3">
+                      <p className="font-medium text-foreground">
+                        Step 2 — Select Mitigation for{" "}
+                        <span className="font-mono">{effectiveTarget}</span>
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Select
+                          value={ladderLevel}
+                          onValueChange={(v) => setLadderLevel(v ?? "roll_back")}
+                        >
+                          <SelectTrigger className="h-8 w-52 text-xs" aria-label="Mitigation strategy">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="roll_back">Roll back change (GitOps PR)</SelectItem>
+                            <SelectItem value="retry_with_backoff">Retry with backoff</SelectItem>
+                            <SelectItem value="circuit_break">Circuit break</SelectItem>
+                            <SelectItem value="fall_back">Fail back to safe route</SelectItem>
+                            <SelectItem value="refresh">Refresh configuration</SelectItem>
+                            <SelectItem value="quarantine">Quarantine instance</SelectItem>
+                            <SelectItem value="escalate_to_human">Escalate to human</SelectItem>
+                          </SelectContent>
+                        </Select>
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={planMutation.isPending}
+                          onClick={() =>
+                            void runCommand("Create remediation plan", () =>
+                              planMutation.mutateAsync({
+                                ladder_level: ladderLevel,
+                                action: ladderLevel,
+                                target: effectiveTarget,
+                                actor,
+                              })
+                            )
+                          }
+                        >
+                          Create Remediation Plan
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+
+                  {inc.status === "AWAITING_APPROVAL" && (
+                    <div className="space-y-2.5 rounded-lg border border-status-review/40 bg-status-review/10 p-3">
+                      <p className="font-medium text-foreground">
+                        Step 3 — Human Approval Required for{" "}
+                        <span className="font-mono">{effectivePlanId || "Plan"}</span>
+                      </p>
+                      <p className="text-muted-foreground">
+                        Target: <span className="font-mono text-foreground">{effectiveTarget}</span> ·
+                        Action:{" "}
+                        <span className="font-mono text-foreground">
+                          {inc.plan?.action_type ?? ladderLevel}
+                        </span>
+                      </p>
+                      <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                        <Input
+                          value={approvalRationale}
+                          onChange={(e) => setApprovalRationale(e.target.value)}
+                          placeholder="Reason for approving or rejecting..."
+                          className="h-8 text-xs"
+                          aria-label="Approval rationale"
+                        />
+                        <div className="flex shrink-0 flex-wrap gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={approvalMutation.isPending || !effectivePlanId}
+                            onClick={() =>
+                              void runCommand("Approve plan", () =>
+                                approvalMutation.mutateAsync({
+                                  incidentId: inc.id,
+                                  planId: effectivePlanId,
+                                  approvalId: effectivePlanId,
+                                  decision: "approve",
+                                  actor,
+                                  rationale: approvalRationale || "Approved by operator",
+                                })
+                              )
+                            }
+                          >
+                            Approve
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={approvalMutation.isPending || !effectivePlanId}
+                            onClick={() =>
+                              void runCommand("Reject plan", () =>
+                                approvalMutation.mutateAsync({
+                                  incidentId: inc.id,
+                                  planId: effectivePlanId,
+                                  approvalId: effectivePlanId,
+                                  decision: "reject",
+                                  actor,
+                                  rationale: approvalRationale || "Rejected by operator",
+                                })
+                              )
+                            }
+                          >
+                            Reject
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="destructive"
+                            disabled={approvalMutation.isPending || !effectivePlanId}
+                            onClick={() =>
+                              void runCommand("Escalate plan", () =>
+                                approvalMutation.mutateAsync({
+                                  incidentId: inc.id,
+                                  planId: effectivePlanId,
+                                  approvalId: effectivePlanId,
+                                  decision: "escalate",
+                                  actor,
+                                  rationale: approvalRationale || "Escalated by operator",
+                                })
+                              )
+                            }
+                          >
+                            Escalate
+                          </Button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {inc.status === "EXECUTING" && (
+                    <div className="space-y-2 rounded-lg border border-primary/30 bg-primary/5 p-3">
+                      <p className="font-medium text-foreground">
+                        Step 4 — Execute Approved Mitigation ({inc.plan?.action_type ?? ladderLevel} →{" "}
+                        <span className="font-mono">{effectiveTarget}</span>)
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={executeMutation.isPending}
+                          onClick={() =>
+                            void runCommand("Execute action", () =>
+                              executeMutation.mutateAsync({
+                                action: inc.plan?.action_type ?? ladderLevel,
+                                target: effectiveTarget,
+                                actor,
+                                plan_id: effectivePlanId || undefined,
+                                dry_run: false,
+                                idempotency_key: lastIdempotencyKey,
+                              })
+                            )
+                          }
+                        >
+                          Execute Action Now
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={executeMutation.isPending}
+                          onClick={() =>
+                            void runCommand("Dry-run preview", () =>
+                              executeMutation.mutateAsync({
+                                action: inc.plan?.action_type ?? ladderLevel,
+                                target: effectiveTarget,
+                                actor,
+                                plan_id: effectivePlanId || undefined,
+                                dry_run: true,
+                                idempotency_key: createIdempotencyKey(`dryrun:${id}`),
+                              })
+                            )
+                          }
+                        >
+                          Preview Dry Run
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+
+                  {inc.status === "VERIFYING" && (
+                    <div className="space-y-3 rounded-lg border border-border bg-muted/20 p-3">
+                      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                        <div>
+                          <p className="font-medium text-foreground">
+                            Step 5a — Telemetry Recovery Check
+                          </p>
+                          <p className="text-muted-foreground">
+                            Evaluates post-action metrics to confirm root cause removal &amp; SLO health.
+                          </p>
+                        </div>
+                        <Button
+                          type="button"
+                          variant={isVerified ? "outline" : "default"}
+                          size="sm"
+                          disabled={verifyMutation.isPending}
+                          onClick={() =>
+                            void runCommand("Run verification", () =>
+                              verifyMutation.mutateAsync({
+                                actor,
+                                note: verifyNote,
+                              })
+                            )
+                          }
+                        >
+                          {isVerified ? "Re-check Verification" : "Verify Recovery"}
+                        </Button>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
+                        <div className="flex items-center gap-2">
+                          <span className="text-muted-foreground">Error budget consumed:</span>
+                          <Input
+                            value={budgetConsumed}
+                            onChange={(e) => setBudgetConsumed(e.target.value)}
+                            placeholder="0.0164"
+                            className="h-8 w-24 font-mono text-xs"
+                            aria-label="Error budget consumed"
+                          />
+                        </div>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant={isVerified ? "default" : "secondary"}
+                          disabled={closureMutation.isPending}
+                          onClick={() =>
+                            void runCommand("Close incident", () =>
+                              closureMutation.mutateAsync({
+                                actor,
+                                budget_consumed: Number(budgetConsumed) || inc.error_budget_consumed,
+                              })
+                            )
+                          }
+                        >
+                          Close Incident
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+
+                  {inc.status === "RESOLVED" && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-status-verified/40 bg-status-verified/10 p-3">
+                      <span className="font-medium text-foreground">
+                        This incident is resolved. Reopen only if symptoms return.
+                      </span>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={reopenMutation.isPending}
+                        onClick={() =>
+                          void runCommand("Reopen incident", () =>
+                            reopenMutation.mutateAsync(actor)
+                          )
+                        }
+                      >
+                        Reopen Incident
+                      </Button>
+                    </div>
+                  )}
+
+                  {inc.status === "ESCALATED" && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-status-critical/40 bg-status-critical/10 p-3">
+                      <span className="font-medium text-foreground">
+                        Escalated to human engineering. Resume after resolving external blockers.
+                      </span>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={resumeMutation.isPending}
+                        onClick={() =>
+                          void runCommand("Resume planning", () =>
+                            resumeMutation.mutateAsync(actor)
+                          )
+                        }
+                      >
+                        Resume Planning
+                      </Button>
+                    </div>
+                  )}
+
+                  <details className="rounded-md border border-border px-3 py-2 text-xs">
+                    <summary className="cursor-pointer font-medium text-muted-foreground hover:text-foreground">
+                      Advanced &amp; Manual Overrides (Idempotency Key / Re-run Tools)
+                    </summary>
+                    <div className="mt-3 space-y-3 border-t border-border pt-3">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-muted-foreground">Plan ID:</span>
+                        <Input
+                          value={planIdInput}
+                          onChange={(e) => setPlanIdInput(e.target.value)}
+                          placeholder={inc.plan?.id ?? "PLAN-..."}
+                          className="h-7 w-36 font-mono text-xs"
+                          aria-label="Manual Plan ID override"
+                        />
+                        <Input
+                          value={verifyNote}
+                          onChange={(e) => setVerifyNote(e.target.value)}
+                          placeholder="Verification note..."
+                          className="h-7 w-56 text-xs"
+                          aria-label="Verification note"
+                        />
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-[11px] text-muted-foreground">
+                          Idempotency Key: {lastIdempotencyKey}
+                        </span>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="xs"
+                          onClick={() => setLastIdempotencyKey(globalThis.crypto.randomUUID())}
+                        >
+                          <RotateCcw className="size-3" aria-hidden="true" />
+                          New Key
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          disabled={startAgentMutation.isPending}
+                          onClick={() =>
+                            void runCommand("Start AI investigation", () =>
+                              startAgentMutation.mutateAsync({
+                                incident_id: id,
+                                adapter: "llm",
+                              })
+                            )
+                          }
+                        >
+                          Re-run AI Agent
+                        </Button>
+                      </div>
+                    </div>
+                  </details>
+                </CardContent>
+              </Card>
+            );
+          })()}
+
+          {inc.verification ? (
+            <Card>
+              <CardHeader className="pb-2">
+                <div className="flex items-center justify-between gap-2">
+                  <CardTitle className="flex items-center gap-2 text-sm">
+                    <CheckCircle2 className="size-4 text-status-verified" aria-hidden="true" />
+                    Independent Recovery Verification
+                  </CardTitle>
+                  <Badge
                     variant="outline"
-                    disabled={approvalMutation.isPending}
-                    onClick={() =>
-                      void runCommand("Reject plan", () =>
-                        approvalMutation.mutateAsync({
-                          incidentId: inc.id,
-                          planId: planIdInput,
-                          decision: "reject",
-                          actor,
-                          rationale: approvalRationale || "Rejected in console",
-                        })
-                      )
-                    }
+                    className={`font-mono text-[10px] ${
+                      inc.verification.cause_removed && inc.verification.symptom_resolved
+                        ? "border-status-verified/50 text-status-verified"
+                        : "border-status-critical/50 text-status-critical"
+                    }`}
                   >
-                    Reject
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="destructive"
-                    disabled={approvalMutation.isPending}
-                    onClick={() =>
-                      void runCommand("Escalate plan", () =>
-                        approvalMutation.mutateAsync({
-                          incidentId: inc.id,
-                          planId: planIdInput,
-                          decision: "escalate",
-                          actor,
-                          rationale: approvalRationale || "Escalated in console",
-                        })
-                      )
-                    }
-                  >
-                    Escalate
-                  </Button>
+                    {inc.verification.cause_removed && inc.verification.symptom_resolved
+                      ? "RECOVERED"
+                      : "UNRESOLVED"}
+                  </Badge>
                 </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
-                <span className="font-mono text-[11px] text-muted-foreground">
-                  Key: {lastIdempotencyKey}
-                </span>
-                <Button
-                  type="button"
-                  size="sm"
-                  disabled={executeMutation.isPending}
-                  onClick={() =>
-                    void runCommand("Execute action", () =>
-                      executeMutation.mutateAsync({
-                        action: inc.plan?.action_type ?? ladderLevel,
-                        target:
-                          inc.plan?.target_id ??
-                          primaryCandidate?.target_id ??
-                          "DestinationRule/ledger-service",
-                        actor,
-                        plan_id: inc.plan?.id ?? planIdInput,
-                        dry_run: false,
-                        idempotency_key: lastIdempotencyKey,
-                      })
-                    )
-                  }
-                >
-                  Execute / Replay Action
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={executeMutation.isPending}
-                  onClick={() =>
-                    void runCommand("Dry-run action", () =>
-                      executeMutation.mutateAsync({
-                        action: inc.plan?.action_type ?? ladderLevel,
-                        target:
-                          inc.plan?.target_id ??
-                          primaryCandidate?.target_id ??
-                          "DestinationRule/ledger-service",
-                        actor,
-                        plan_id: inc.plan?.id ?? planIdInput,
-                        dry_run: true,
-                        idempotency_key: createIdempotencyKey(`dryrun:${id}`),
-                      })
-                    )
-                  }
-                >
-                  Dry Run
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  onClick={() => setLastIdempotencyKey(globalThis.crypto.randomUUID())}
-                >
-                  <RotateCcw className="size-3" aria-hidden="true" />
-                  New Key
-                </Button>
-              </div>
-
-              <div className="flex flex-col gap-2 border-t border-border pt-3 sm:flex-row sm:items-center">
-                <Input
-                  value={verifyNote}
-                  onChange={(e) => setVerifyNote(e.target.value)}
-                  placeholder="Verification note..."
-                  className="h-8 text-xs"
-                  aria-label="Verification note"
-                />
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={verifyMutation.isPending}
-                  onClick={() =>
-                    void runCommand("Evaluate verification", () =>
-                      verifyMutation.mutateAsync({
-                        actor,
-                        note: verifyNote,
-                      })
-                    )
-                  }
-                >
-                  Run Verification
-                </Button>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
-                <Input
-                  value={budgetConsumed}
-                  onChange={(e) => setBudgetConsumed(e.target.value)}
-                  placeholder="budget_consumed"
-                  className="h-8 w-32 font-mono text-xs"
-                  aria-label="Budget consumed"
-                />
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  disabled={closureMutation.isPending}
-                  onClick={() =>
-                    void runCommand("Close incident", () =>
-                      closureMutation.mutateAsync({
-                        actor,
-                        budget_consumed: Number(budgetConsumed) || inc.error_budget_consumed,
-                      })
-                    )
-                  }
-                >
-                  Close Incident
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={reopenMutation.isPending || inc.status !== "RESOLVED"}
-                  onClick={() =>
-                    void runCommand("Reopen incident", () =>
-                      reopenMutation.mutateAsync(actor)
-                    )
-                  }
-                >
-                  Reopen
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={resumeMutation.isPending}
-                  onClick={() =>
-                    void runCommand("Resume incident", () =>
-                      resumeMutation.mutateAsync(actor)
-                    )
-                  }
-                >
-                  Resume
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={startAgentMutation.isPending}
-                  onClick={() =>
-                    void runCommand("Start AI investigation", () =>
-                      startAgentMutation.mutateAsync({
-                        incident_id: id,
-                        adapter: "llm",
-                      })
-                    )
-                  }
-                >
-                  Run AI Agent
-                </Button>
-              </div>
-            </CardContent>
-          </Card>
+              </CardHeader>
+              <CardContent className="space-y-1.5 text-xs">
+                <p className="text-muted-foreground">{inc.verification.summary}</p>
+                <div className="flex flex-wrap gap-3 font-mono text-[11px]">
+                  <span>Cause removed: {String(inc.verification.cause_removed)}</span>
+                  <span>Symptom resolved: {String(inc.verification.symptom_resolved)}</span>
+                </div>
+              </CardContent>
+            </Card>
+          ) : null}
 
           {inc.plan ? (
             <Card>

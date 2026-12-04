@@ -20,6 +20,19 @@ let incidentsState: IncidentDetailDto[] = structuredClone(MOCK_INCIDENTS);
 let approvalsState = structuredClone(MOCK_APPROVALS);
 let historyState = structuredClone(MOCK_HISTORY);
 let platformState = structuredClone(MOCK_PLATFORM_STATUS);
+let autonomousState = {
+  enabled: true,
+  mode: "sequential" as "randomized" | "sequential" | "scheduled" | "manual",
+  interval_seconds: 60,
+  sequential_cursor: 0,
+  logical_clock_utc: new Date().toISOString(),
+  last_fault_at: null as string | null,
+  cycle_count: 1,
+  last_summary: "baseline=4 injected=none detected=0 investigated=0 executed=0 verified=0",
+  pending_monitoring_runs: 0,
+  active_simulation_runs: 0,
+  worker_thread_alive: false,
+};
 const executedIdempotencyKeys = new Map<string, unknown>();
 
 function parseUrl(path: string): { pathname: string; searchParams: URLSearchParams } {
@@ -334,6 +347,103 @@ export async function handleMockRequest<T>(
         : inc
     );
     return { recovered: Boolean(body.recovered), incident_status: nextStatus } as T;
+  }
+
+  if (method === "GET" && pathname === "/autonomous/status") {
+    return autonomousState as T;
+  }
+
+  if (method === "GET" && pathname === "/autonomous/feed") {
+    return {
+      items: incidentsState.slice(0, 10).map((inc) => ({
+        run_id: inc.run_id,
+        incident_id: inc.id,
+        summary: inc.summary,
+        severity: inc.severity,
+        status: inc.status,
+        created_at: inc.detected_at ?? new Date().toISOString(),
+        attributed_cause: inc.attribution.candidates[0]
+          ? {
+              object_kind: inc.attribution.candidates[0].object_kind,
+              object_name: inc.attribution.candidates[0].object_name,
+              field: inc.attribution.candidates[0].field,
+              previous_value: inc.attribution.candidates[0].previous_value,
+              current_value: inc.attribution.candidates[0].current_value,
+              change_id: inc.attribution.candidates[0].change_id,
+            }
+          : null,
+        agent_run: inc.agent_run_id
+          ? { id: inc.agent_run_id, adapter: "rules", status: "completed", steps_used: 4 }
+          : null,
+        plan: inc.plan
+          ? {
+              id: inc.plan.id,
+              action: inc.plan.action_type,
+              target: inc.plan.target_id,
+              requires_approval: inc.status === "AWAITING_APPROVAL",
+              approval_state: inc.status === "AWAITING_APPROVAL" ? "PENDING" : "AUTO_APPROVED",
+              rationale: null,
+            }
+          : null,
+        action: inc.actions[0]
+          ? {
+              id: inc.actions[0].id,
+              action: inc.actions[0].action_type,
+              status: "COMPLETED",
+              details: { target: inc.actions[0].target },
+            }
+          : null,
+        verification: inc.verification
+          ? {
+              recovered: inc.verification.cause_removed && inc.verification.symptom_resolved,
+              cause_removed: inc.verification.cause_removed,
+              symptom_resolved: inc.verification.symptom_resolved,
+              summary: inc.verification.summary,
+            }
+          : null,
+      })),
+      total: incidentsState.length,
+      next_cursor: null,
+      source: "mock",
+    } as T;
+  }
+
+  if (method === "POST" && pathname === "/autonomous/config") {
+    const body = (options.body ?? {}) as {
+      enabled?: boolean;
+      mode?: "randomized" | "sequential" | "scheduled" | "manual";
+      interval_seconds?: number;
+    };
+    autonomousState = {
+      ...autonomousState,
+      enabled: body.enabled ?? autonomousState.enabled,
+      mode: body.mode ?? autonomousState.mode,
+      interval_seconds: body.interval_seconds ?? autonomousState.interval_seconds,
+    };
+    return autonomousState as T;
+  }
+
+  if (method === "POST" && pathname === "/autonomous/tick") {
+    const nextClock = new Date().toISOString();
+    autonomousState = {
+      ...autonomousState,
+      cycle_count: autonomousState.cycle_count + 1,
+      logical_clock_utc: nextClock,
+      last_summary: "baseline=4 injected=none detected=0 investigated=0 executed=0 verified=0",
+    };
+    return {
+      cycle: autonomousState.cycle_count,
+      simulator: {
+        sim_clock_utc: nextClock,
+        baseline_count: 4,
+        post_action_ticks: [],
+        injected_run_id: null,
+      },
+      detected_incidents: [],
+      commander: { investigated: [], planned: [], executed: [], verified: [] },
+      outbox_processed: 0,
+      summary: autonomousState.last_summary,
+    } as T;
   }
 
   if (method === "POST" && pathname.endsWith("/closure")) {

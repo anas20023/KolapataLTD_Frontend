@@ -69,3 +69,255 @@ model Verification {
   @@index([identifier])
   @@map("verification")
 }
+
+// ---------------------------------------------------------------------------
+// Mapped CHA-BAGAN OPS AI Backend PostgreSQL Tables (owned by SQLAlchemy/Alembic)
+// Allows Next.js + Prisma ORM to inspect generated incidents, AI agent steps,
+// remediation actions, and autonomous simulator state on shared PostgreSQL.
+// ---------------------------------------------------------------------------
+
+model PlatformSettings {
+  id                  String   @id @db.VarChar(32)
+  autonomy_level      String   @default("L1") @db.VarChar(16)
+  kill_switch_engaged Boolean  @default(false)
+  updated_by          String   @default("system") @db.VarChar(128)
+  updated_at          DateTime @db.Timestamptz(6)
+
+  @@map("platform_settings")
+}
+
+model AutonomousConfig {
+  id                String    @id @db.VarChar(32)
+  enabled           Boolean   @default(true)
+  mode              String    @default("sequential") @db.VarChar(32)
+  interval_seconds  Float     @default(30)
+  sequential_cursor Int       @default(0)
+  logical_clock_utc DateTime  @db.Timestamptz(6)
+  last_fault_at     DateTime? @db.Timestamptz(6)
+  cycle_count       Int       @default(0)
+  last_summary      String    @default("idle") @db.Text
+  updated_at        DateTime  @db.Timestamptz(6)
+
+  @@map("autonomous_configs")
+}
+
+model SimulationRun {
+  id               String   @id @db.VarChar(64)
+  seed_incident_id String   @db.VarChar(64)
+  incident_id      String   @db.VarChar(64)
+  scenario_ref     String   @db.VarChar(32)
+  sim_clock_utc    DateTime @db.Timestamptz(6)
+  phase            String   @default("pre_action") @db.VarChar(32)
+  status           String   @default("ACTIVE") @db.VarChar(32)
+  adapter_mode     String   @default("fixture") @db.VarChar(32)
+  controller_state Json
+  created_at       DateTime @db.Timestamptz(6)
+
+  @@index([seed_incident_id])
+  @@index([incident_id])
+  @@map("simulation_runs")
+}
+
+model Incident {
+  id                     String  @id @db.VarChar(64)
+  summary                String  @db.Text
+  severity               String  @db.VarChar(32)
+  severity_reason        String  @db.Text
+  status                 String  @db.VarChar(32)
+  version                Int     @default(1)
+  attributed_cause       Json?
+  blast_radius           Json
+  error_budget_consumed  Float   @default(0)
+  error_budget_remaining Float   @default(1)
+
+  @@map("incidents")
+}
+
+model AgentRun {
+  id                 String    @id @db.VarChar(64)
+  run_id             String?   @db.VarChar(64)
+  incident_id        String    @db.VarChar(64)
+  adapter            String    @db.VarChar(32)
+  status             String    @db.VarChar(32)
+  steps_used         Int       @default(0)
+  max_steps          Int       @default(12)
+  tool_calls_used    Int       @default(0)
+  max_tool_calls     Int       @default(30)
+  tokens_used        Int       @default(0)
+  max_tokens         Int       @default(60000)
+  termination_reason String?   @db.Text
+  injection_flags    Json
+  started_at         DateTime  @db.Timestamptz(6)
+  finished_at        DateTime? @db.Timestamptz(6)
+
+  @@index([run_id])
+  @@index([incident_id])
+  @@map("agent_runs")
+}
+
+model AgentStep {
+  id                  String   @id @db.VarChar(64)
+  agent_run_id        String   @db.VarChar(64)
+  step_number         Int
+  tool                String   @db.VarChar(64)
+  arguments           Json
+  result              String   @db.Text
+  evidence_ids        Json
+  rag_chunk_ids       Json
+  guardrail_decisions Json
+  reasoning_summary   String   @db.Text
+  tokens              Int      @default(0)
+  created_at          DateTime @db.Timestamptz(6)
+
+  @@index([agent_run_id])
+  @@map("agent_steps")
+}
+
+model RemediationPlan {
+  id                String  @id @db.VarChar(64)
+  incident_id       String  @db.VarChar(64)
+  version           Int     @default(1)
+  actions           Json
+  ladder_level      String  @db.VarChar(64)
+  idempotency_class String  @db.VarChar(32)
+  reversibility     String  @db.VarChar(64)
+  blast_radius      Json
+  requires_approval Boolean
+  approval_state    String  @db.VarChar(32)
+  action_digest     String? @db.VarChar(64)
+  approved_by       String? @db.VarChar(128)
+  rationale         String? @db.Text
+
+  @@index([incident_id])
+  @@map("remediation_plans")
+}
+
+model SagaStep {
+  id          String   @id @db.VarChar(64)
+  incident_id String   @db.VarChar(64)
+  plan_id     String   @db.VarChar(64)
+  step_order  Int
+  action      String   @db.VarChar(64)
+  status      String   @db.VarChar(32)
+  details     Json
+  created_at  DateTime @db.Timestamptz(6)
+
+  @@index([incident_id])
+  @@map("saga_steps")
+}
+
+model OperatorCorrection {
+  id              String   @id @db.VarChar(64)
+  incident_id     String   @db.VarChar(64)
+  run_id          String?  @db.VarChar(64)
+  original_cause  Json?
+  corrected_cause Json
+  evidence_ids    Json
+  actor           String   @db.VarChar(128)
+  rationale       String   @db.Text
+  created_at      DateTime @db.Timestamptz(6)
+
+  @@index([incident_id])
+  @@map("operator_corrections")
+}
+
+model VerificationResult {
+  id                     String   @id @db.VarChar(64)
+  incident_id            String   @db.VarChar(64)
+  recovered              Boolean
+  cause_removed          Boolean
+  symptom_resolved       Boolean
+  hold_satisfied         Boolean
+  metastable_retry_storm Boolean  @default(false)
+  proposed_next_step     String   @default("") @db.Text
+  summary                String   @db.Text
+  verified_by            String   @default("verifier") @db.VarChar(128)
+  created_at             DateTime @db.Timestamptz(6)
+
+  @@index([incident_id])
+  @@map("verification_results")
+}
+
+model HistoryEvent {
+  id         String   @id @db.VarChar(64)
+  entity_id  String   @db.VarChar(64)
+  event_type String   @db.VarChar(64)
+  actor      String   @db.VarChar(128)
+  timestamp  DateTime @db.Timestamptz(6)
+  note       String   @db.Text
+
+  @@index([entity_id])
+  @@map("history_events")
+}
+
+model IdempotencyKey {
+  key        String   @id @db.VarChar(128)
+  result     Json
+  created_at DateTime @db.Timestamptz(6)
+
+  @@map("idempotency_keys")
+}
+
+model Observation {
+  id        String   @id @db.VarChar(64)
+  kind      String   @db.VarChar(32)
+  service   String   @db.VarChar(64)
+  timestamp DateTime @db.Timestamptz(6)
+  payload   Json
+  run_id    String?  @db.VarChar(64)
+  phase     String   @default("pre_action") @db.VarChar(32)
+
+  @@index([service])
+  @@index([run_id])
+  @@map("observations")
+}
+
+model ConfigRevision {
+  id             String   @id @db.VarChar(64)
+  repository     String   @db.VarChar(128)
+  path           String   @db.VarChar(256)
+  object_kind    String   @db.VarChar(64)
+  object_name    String   @db.VarChar(128)
+  field_name     String   @db.VarChar(256)
+  previous_value String   @db.VarChar(256)
+  current_value  String   @db.VarChar(256)
+  commit_sha     String   @db.VarChar(64)
+  author         String   @db.VarChar(128)
+  committed_at   DateTime @db.Timestamptz(6)
+  message        String   @db.Text
+  is_emergency   Boolean  @default(false)
+  run_id         String?  @db.VarChar(64)
+  source         String   @default("git") @db.VarChar(32)
+
+  @@index([object_name])
+  @@index([run_id])
+  @@map("config_revisions")
+}
+
+model OutboxEvent {
+  id         String   @id @db.VarChar(64)
+  event_type String   @db.VarChar(64)
+  payload    Json
+  status     String   @default("PENDING") @db.VarChar(32)
+  created_at DateTime @db.Timestamptz(6)
+
+  @@map("outbox_events")
+}
+
+model WorkerHeartbeat {
+  worker_id String   @id @db.VarChar(64)
+  last_seen DateTime @db.Timestamptz(6)
+  status    String   @default("READY") @db.VarChar(32)
+
+  @@map("worker_heartbeats")
+}
+
+model SloConfig {
+  service_id String   @id @db.VarChar(64)
+  objective  Float    @default(0.999)
+  version    Int      @default(1)
+  updated_by String   @default("system") @db.VarChar(128)
+  updated_at DateTime @db.Timestamptz(6)
+
+  @@map("slo_configs")
+}
