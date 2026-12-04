@@ -16,6 +16,18 @@ All phases initially NOT STARTED.
 ## Session log
 Append date, changed paths, commands with exit codes, actual results and next phase. Do not mark PASS without a real run.
 
+### 2026-12-05 — Backend API Latency Root-Cause Diagnosis & N+1 Query Optimization
+- **Diagnosis**: Hosted PostgreSQL (`db.prisma.io`) exhibits ~211 ms WAN RTT per SQL round trip (`~896–941 ms` cold TLS connect). `GET /api/v1/incidents` executed `1 + 2N` (`1,803` queries across 901 incidents), `GET /api/v1/incidents/{id}` executed 8 serial sessions (`1,717.3 ms`), `/metrics` & `/api/v1/history/all` loaded full ORM collections into Python before `len()`/`[:limit]`, `/api/v1/platform/status` opened 3 separate sessions (`655.5 ms`), and `pool_pre_ping=True` added extra WAN `SELECT 1` round trips.
+- **Changed paths**:
+  - `backend/src/cha_bagan/adapters/db.py` (tuned PostgreSQL pool `pool_size=10, max_overflow=10, pool_recycle=180` without `pool_pre_ping`; added SQL-paginated/batched `list_incidents_page`, `get_incident_bundle`, `get_history_page`, `get_metrics_counts`, `get_platform_status_snapshot`, SQL `COUNT(*)` for `pending_outbox_count`)
+  - `backend/src/cha_bagan/adapters/api.py` (wired batched DB methods, cached `slo.yaml`/`agent.yaml` via `@lru_cache`, guarded `Query` defaults)
+  - `backend/tests/test_p5_gemini_rag_simulation.py` (`test_hot_endpoints_avoid_n_plus_one_queries`)
+  - `backend/PROGRESS.md`, `backend/CHANGELOG.md`
+- **Commands & results**:
+  - `backend\.venv\Scripts\python.exe -m ruff check backend\src backend\tests` → exit 0 (`All checks passed!`)
+  - `backend\.venv\Scripts\python.exe -m pytest backend\tests -q` → exit 0 (`57 passed in 9.33s`)
+  - Hosted PostgreSQL (`db.prisma.io`) `TestClient` re-benchmark → exit 0 (`/api/v1/incidents`: `193.6 ms`, `/api/v1/incidents/INC-001`: `222.7 ms`, `/api/v1/platform/status`: `196.5 ms`, `/api/v1/history/all`: `193.3 ms`, `/metrics`: `166.0 ms`, `/api/v1/services`: `36.0 ms`)
+
 ### 2026-12-05 — Standardized `{success, data, meta, error}` API Envelope Restored Across All Routes + Live Gemini Verified
 - **Changed / added paths**:
   - `backend/src/cha_bagan/adapters/{api_schemas,api,reasoning,startup_checks}.py` (restored `ApiResponse`/`ApiErrorResponse`/`PaginationMeta` across all `/api/v1/*` and `/health/*` routes; added `httpx2.HTTPError` fallback handling; updated default model to `gemini-3.5-flash-lite`)

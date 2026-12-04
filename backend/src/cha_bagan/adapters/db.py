@@ -17,6 +17,7 @@ from sqlalchemy import (
     String,
     Text,
     create_engine,
+    func,
     or_,
     select,
     text,
@@ -272,7 +273,9 @@ class SqlAlchemyAuditStore:
             if normalized.endswith(":memory:"):
                 kwargs["poolclass"] = StaticPool
         else:
-            kwargs["pool_pre_ping"] = True
+            kwargs["pool_size"] = 10
+            kwargs["max_overflow"] = 10
+            kwargs["pool_recycle"] = 180
         self.engine = create_engine(normalized, **kwargs)
         self._session_factory = sessionmaker(self.engine, expire_on_commit=False)
         if create_schema:
@@ -285,6 +288,16 @@ class SqlAlchemyAuditStore:
         with self.engine.connect() as conn:
             conn.execute(text("SELECT 1"))
         return True
+
+    @staticmethod
+    def _format_settings_row(row: PlatformSettingsRow) -> dict[str, Any]:
+        ts = row.updated_at.replace(tzinfo=UTC) if row.updated_at.tzinfo is None else row.updated_at
+        return {
+            "autonomy": AutonomyLevel(row.autonomy_level),
+            "kill_switch_engaged": row.kill_switch_engaged,
+            "updated_by": row.updated_by,
+            "updated_at": ts.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
 
     def get_platform_settings(self) -> dict[str, Any]:
         default_level = os.getenv("DEFAULT_AUTONOMY") or os.getenv("DEFAULT_AUTONOMY_LEVEL", "L1")
@@ -301,12 +314,7 @@ class SqlAlchemyAuditStore:
                 )
                 session.add(row)
                 session.commit()
-            return {
-                "autonomy": AutonomyLevel(row.autonomy_level),
-                "kill_switch_engaged": row.kill_switch_engaged,
-                "updated_by": row.updated_by,
-                "updated_at": row.updated_at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            }
+            return self._format_settings_row(row)
 
     def set_kill_switch(self, engaged: bool, actor: str = "operator") -> dict[str, Any]:
         with self._session_factory() as session:
@@ -972,7 +980,10 @@ class SqlAlchemyAuditStore:
 
     def pending_outbox_count(self) -> int:
         with self._session_factory() as session:
-            return len(session.scalars(select(OutboxEventRow).where(OutboxEventRow.status == "PENDING")).all())
+            count = session.scalar(
+                select(func.count()).select_from(OutboxEventRow).where(OutboxEventRow.status == "PENDING")
+            )
+            return int(count or 0)
 
     def list_outbox_events(self, last_event_id: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
         with self._session_factory() as session:
@@ -994,6 +1005,189 @@ class SqlAlchemyAuditStore:
                 }
                 for r in rows[:limit]
             ]
+
+    def list_incidents_page(
+        self,
+        *,
+        severity: str | None = None,
+        status: str | None = None,
+        service: str | None = None,
+        page: int = 1,
+        page_size: int = 20,
+    ) -> dict[str, Any]:
+        filters: list[Any] = []
+        if status:
+            filters.append(IncidentRow.status == status)
+        if severity:
+            if severity == "SEV-3":
+                filters.append(or_(IncidentRow.severity == "SEV-3", IncidentRow.severity == Severity.UNATTRIBUTED.value))
+            else:
+                filters.append(IncidentRow.severity == severity)
+        has_sim_expr = select(SimulationRunRow.id).where(SimulationRunRow.incident_id == IncidentRow.id).exists().label("has_sim")
+        with self._session_factory() as session:
+            if service is None:
+                total_expr = func.count().over().label("total_count")
+                stmt = (
+                    select(IncidentRow, has_sim_expr, total_expr)
+                    .where(*filters)
+                    .order_by(IncidentRow.id)
+                    .offset((page - 1) * page_size)
+                    .limit(page_size)
+                )
+                rows = session.execute(stmt).all()
+                if rows:
+                    total = int(rows[0].total_count)
+                elif page > 1:
+                    total = int(session.scalar(select(func.count()).select_from(IncidentRow).where(*filters)) or 0)
+                else:
+                    total = 0
+                items = [(self._to_incident(r[0]), r[0].version, bool(r[1])) for r in rows]
+                return {"items": items, "total": total}
+            stmt = select(IncidentRow, has_sim_expr).where(*filters).order_by(IncidentRow.id)
+            rows = session.execute(stmt).all()
+            matched = [
+                (self._to_incident(r[0]), r[0].version, bool(r[1]))
+                for r in rows
+                if ((r[0].blast_radius[0] if r[0].blast_radius else "payments-api") == service)
+            ]
+            start = (page - 1) * page_size
+            return {"items": matched[start : start + page_size], "total": len(matched)}
+
+    def get_incident_bundle(self, incident_id: str) -> dict[str, Any] | None:
+        latest_plan_id = (
+            select(RemediationPlanRow.id)
+            .where(RemediationPlanRow.incident_id == incident_id)
+            .order_by(RemediationPlanRow.version.desc())
+            .limit(1)
+            .scalar_subquery()
+        )
+        latest_sim_id = (
+            select(SimulationRunRow.id)
+            .where(SimulationRunRow.incident_id == incident_id)
+            .order_by(SimulationRunRow.created_at.desc())
+            .limit(1)
+            .scalar_subquery()
+        )
+        latest_agent_id = (
+            select(AgentRunRow.id)
+            .where(AgentRunRow.incident_id == incident_id)
+            .order_by(AgentRunRow.started_at.desc())
+            .limit(1)
+            .scalar_subquery()
+        )
+        with self._session_factory() as session:
+            row = session.execute(
+                select(
+                    IncidentRow,
+                    PlatformSettingsRow,
+                    RemediationPlanRow,
+                    latest_sim_id.label("sim_id"),
+                    latest_agent_id.label("agent_run_id"),
+                )
+                .select_from(IncidentRow)
+                .outerjoin(PlatformSettingsRow, PlatformSettingsRow.id == "global")
+                .outerjoin(RemediationPlanRow, RemediationPlanRow.id == latest_plan_id)
+                .where(IncidentRow.id == incident_id)
+            ).first()
+            if row is None:
+                return None
+            inc_row, settings_row, plan_row, sim_id, agent_run_id = row
+            saga_rows = session.scalars(
+                select(SagaStepRow).where(SagaStepRow.incident_id == incident_id).order_by(SagaStepRow.step_order)
+            ).all()
+            saga_steps = [
+                {
+                    "id": s.id,
+                    "incident_id": s.incident_id,
+                    "plan_id": s.plan_id,
+                    "step_order": s.step_order,
+                    "action": s.action,
+                    "status": s.status,
+                    "details": s.details,
+                }
+                for s in saga_rows
+            ]
+        settings = self._format_settings_row(settings_row) if settings_row is not None else self.get_platform_settings()
+        return {
+            "incident": self._to_incident(inc_row),
+            "version": inc_row.version,
+            "settings": settings,
+            "has_sim": sim_id is not None,
+            "sim_id": sim_id,
+            "plan": self._to_plan(plan_row) if plan_row is not None else None,
+            "agent_run_id": agent_run_id,
+            "saga_steps": saga_steps,
+        }
+
+    def get_history_page(self, entity_id: str, limit: int = 50) -> tuple[list[HistoryEvent], int, str | None]:
+        total_expr = func.count().over().label("total_count")
+        stmt = select(HistoryEventRow, total_expr)
+        if entity_id != "all":
+            stmt = stmt.where(HistoryEventRow.entity_id == entity_id)
+        stmt = stmt.order_by(HistoryEventRow.timestamp.desc()).limit(limit + 1)
+        with self._session_factory() as session:
+            rows = session.execute(stmt).all()
+            total_items = int(rows[0].total_count) if rows else 0
+            has_next = len(rows) > limit
+            next_cursor = rows[limit][0].id if has_next else None
+            events = [
+                HistoryEvent(
+                    id=r[0].id,
+                    entity_id=r[0].entity_id,
+                    event_type=r[0].event_type,
+                    actor=r[0].actor,
+                    timestamp=r[0].timestamp,
+                    note=r[0].note,
+                )
+                for r in rows[:limit]
+            ]
+            return events, total_items, next_cursor
+
+    def get_metrics_counts(self) -> tuple[int, int, int]:
+        inc_sq = select(func.count()).select_from(IncidentRow).scalar_subquery()
+        runs_sq = select(func.count()).select_from(AgentRunRow).scalar_subquery()
+        outbox_sq = (
+            select(func.count())
+            .select_from(OutboxEventRow)
+            .where(OutboxEventRow.status == "PENDING")
+            .scalar_subquery()
+        )
+        with self._session_factory() as session:
+            row = session.execute(select(inc_sq, runs_sq, outbox_sq)).one()
+            return int(row[0] or 0), int(row[1] or 0), int(row[2] or 0)
+
+    def get_platform_status_snapshot(self, now_utc: datetime | None = None) -> dict[str, Any]:
+        now = now_utc or datetime.now(UTC)
+        hb_sq = select(WorkerHeartbeatRow.last_seen).order_by(WorkerHeartbeatRow.last_seen.desc()).limit(1).scalar_subquery()
+        q_sq = (
+            select(func.count())
+            .select_from(OutboxEventRow)
+            .where(OutboxEventRow.status == "PENDING")
+            .scalar_subquery()
+        )
+        with self._session_factory() as session:
+            row = session.execute(
+                select(PlatformSettingsRow, hb_sq.label("hb_last_seen"), q_sq.label("queue_depth"))
+                .select_from(PlatformSettingsRow)
+                .where(PlatformSettingsRow.id == "global")
+            ).first()
+            if row is None:
+                settings = self.get_platform_settings()
+                return {
+                    "settings": settings,
+                    "worker_heartbeat_age_s": self.get_worker_heartbeat_age_s(now),
+                    "queue_depth": self.pending_outbox_count(),
+                }
+            settings_row, hb_last_seen, queue_depth = row
+            hb_age: float | None = None
+            if hb_last_seen is not None:
+                last = hb_last_seen.replace(tzinfo=UTC) if hb_last_seen.tzinfo is None else hb_last_seen
+                hb_age = max(0.0, (now - last).total_seconds())
+            return {
+                "settings": self._format_settings_row(settings_row),
+                "worker_heartbeat_age_s": hb_age,
+                "queue_depth": int(queue_depth or 0),
+            }
 
     @staticmethod
     def _to_incident(row: IncidentRow) -> Incident:

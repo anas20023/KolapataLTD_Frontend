@@ -5,6 +5,7 @@ import os
 import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from functools import lru_cache
 from math import ceil
 from pathlib import Path
 from typing import Any
@@ -86,6 +87,12 @@ def format_sse_event(event: dict[str, Any]) -> str:
     return f"id: {event['id']}\nevent: {event['type']}\ndata: {json.dumps(event)}\n\n"
 
 
+@lru_cache(maxsize=2)
+def _load_slo_yaml() -> dict[str, Any]:
+    return yaml.safe_load(CONFIG_PATH.read_text(encoding="utf-8")) or {}
+
+
+@lru_cache(maxsize=2)
 def _load_agent_budget() -> tuple[AgentBudget, float, int]:
     cfg = yaml.safe_load(AGENT_CONFIG_PATH.read_text(encoding="utf-8")).get("agent", {}) if AGENT_CONFIG_PATH.exists() else {}
     budget = AgentBudget(
@@ -270,8 +277,13 @@ def _stage_results_for_status(status: IncidentStatus) -> list[dict[str, Any]]:
     ]
 
 
-def _incident_summary_dto(inc: Incident, store: SqlAlchemyAuditStore, version: int = 1) -> dict[str, Any]:
-    sim = store.get_simulation_run_for_incident(inc.id)
+def _incident_summary_dto(
+    inc: Incident,
+    store: SqlAlchemyAuditStore | None = None,
+    version: int = 1,
+    has_sim: bool | None = None,
+) -> dict[str, Any]:
+    is_sim = has_sim if has_sim is not None else (store.get_simulation_run_for_incident(inc.id) is not None if store else False)
     primary = inc.blast_radius[0] if inc.blast_radius else "payments-api"
     expose_attr = inc.status not in {IncidentStatus.DETECTED, IncidentStatus.ATTRIBUTING}
     cause_text = (
@@ -281,7 +293,7 @@ def _incident_summary_dto(inc: Incident, store: SqlAlchemyAuditStore, version: i
     )
     return {
         "id": inc.id,
-        "scenario_id": None if sim else (inc.attributed_cause.get("scenario_id") if expose_attr and isinstance(inc.attributed_cause, dict) else None),
+        "scenario_id": None if is_sim else (inc.attributed_cause.get("scenario_id") if expose_attr and isinstance(inc.attributed_cause, dict) else None),
         "summary": inc.summary,
         "severity": inc.severity.value if inc.severity != Severity.UNATTRIBUTED else "SEV-3",
         "severity_reason": inc.severity_reason,
@@ -300,13 +312,29 @@ def _incident_summary_dto(inc: Incident, store: SqlAlchemyAuditStore, version: i
     }
 
 
-def _incident_detail_dto(inc: Incident, store: SqlAlchemyAuditStore) -> dict[str, Any]:
-    settings = store.get_platform_settings()
-    version = store.get_incident_version(inc.id)
-    sim = store.get_simulation_run_for_incident(inc.id)
-    plan = store.get_latest_plan(inc.id)
-    agent_runs = store.list_agent_runs(incident_id=inc.id, limit=1)
-    summary_dto = _incident_summary_dto(inc, store, version=version)
+def _incident_detail_dto(
+    inc: Incident,
+    store: SqlAlchemyAuditStore,
+    bundle: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    data = bundle if bundle is not None else store.get_incident_bundle(inc.id)
+    if data is not None:
+        settings = data["settings"]
+        version = data["version"]
+        has_sim = data["has_sim"]
+        sim_id = data["sim_id"]
+        plan = data["plan"]
+        agent_run_id = data["agent_run_id"]
+        saga_steps = data["saga_steps"]
+    else:
+        settings = store.get_platform_settings()
+        version = 1
+        has_sim = False
+        sim_id = None
+        plan = None
+        agent_run_id = None
+        saga_steps = []
+    summary_dto = _incident_summary_dto(inc, version=version, has_sim=has_sim)
 
     expose_attr = inc.status not in {IncidentStatus.DETECTED, IncidentStatus.ATTRIBUTING}
     candidates = []
@@ -348,7 +376,7 @@ def _incident_detail_dto(inc: Incident, store: SqlAlchemyAuditStore) -> dict[str
 
     return {
         **summary_dto,
-        "run_id": sim["id"] if sim else f"RUN-{inc.id}",
+        "run_id": sim_id if sim_id else f"RUN-{inc.id}",
         "autonomy": settings["autonomy"].value,
         "stage_results": _stage_results_for_status(inc.status),
         "slo": {
@@ -387,10 +415,10 @@ def _incident_detail_dto(inc: Incident, store: SqlAlchemyAuditStore) -> dict[str
                 "dry_run": bool(s["details"].get("dry_run", False)),
                 "executed_at": utc_now_iso(),
             }
-            for s in store.list_saga_steps(inc.id)
+            for s in saga_steps
         ],
         "verification": None,
-        "agent_run_id": agent_runs[0]["id"] if agent_runs else None,
+        "agent_run_id": agent_run_id,
         "permitted_commands": ["attribute", "plan", "approve", "execute", "verify", "close"],
         "attributed_cause": inc.attributed_cause if expose_attr else None,
         "blast_radius": inc.blast_radius,
@@ -400,8 +428,9 @@ def _incident_detail_dto(inc: Incident, store: SqlAlchemyAuditStore) -> dict[str
 
 
 def _platform_status_dto(store: SqlAlchemyAuditStore, app: FastAPI) -> dict[str, Any]:
-    settings = store.get_platform_settings()
-    hb_age = store.get_worker_heartbeat_age_s()
+    snap = store.get_platform_status_snapshot()
+    settings = snap["settings"]
+    hb_age = snap["worker_heartbeat_age_s"]
     checks = getattr(app.state, "startup_checks", [])
     otel_check = next((c for c in checks if c.service == "OTel Collector"), None)
     gemini_configured = bool(os.getenv("GEMINI_API_KEY", "").strip())
@@ -412,7 +441,7 @@ def _platform_status_dto(store: SqlAlchemyAuditStore, app: FastAPI) -> dict[str,
         "kill_switch_engaged": settings["kill_switch_engaged"],
         "api_instances": [{"id": os.getenv("INSTANCE_ID", "api-1"), "status": "ready"}],
         "worker_heartbeat_age_s": hb_age if hb_age is not None else 0.0,
-        "queue_depth": store.pending_outbox_count(),
+        "queue_depth": snap["queue_depth"],
         "collector_status": "healthy" if (otel_check is None or otel_check.connected) else "degraded",
         "llm_adapter_status": "healthy" if gemini_configured else "rules-fallback",
         "updated_at": settings["updated_at"],
@@ -499,9 +528,7 @@ def create_app(
 
     @app.get("/metrics", tags=["Health"], summary="Prometheus metrics exposition")
     def metrics() -> PlainTextResponse:
-        inc_count = len(store.list_incidents())
-        runs_count = len(store.list_agent_runs(limit=100))
-        q_depth = store.pending_outbox_count()
+        inc_count, runs_count, q_depth = store.get_metrics_counts()
         text = (
             f"# TYPE cha_bagan_incidents_total gauge\ncha_bagan_incidents_total {inc_count}\n"
             f"# TYPE cha_bagan_agent_runs_total gauge\ncha_bagan_agent_runs_total {runs_count}\n"
@@ -513,7 +540,7 @@ def create_app(
 
     @v1.get("/services", tags=["Configuration"], response_model=ApiResponse[list[dict[str, Any]]], summary="List services")
     def list_services(request: Request = None) -> dict[str, Any]:  # type: ignore[assignment]
-        cfg = yaml.safe_load(CONFIG_PATH.read_text(encoding="utf-8")).get("slo", {})
+        cfg = _load_slo_yaml().get("slo", {})
         edge_set = set(cfg.get("edge_path_services", []))
         all_svcs = list(cfg.get("edge_path_services", [])) + list(cfg.get("off_path_services", []))
         items = [
@@ -540,7 +567,7 @@ def create_app(
 
     @v1.get("/slo", tags=["Configuration"], response_model=ApiResponse[list[dict[str, Any]]], summary="Get computed SLOs")
     def get_slo(request: Request = None) -> dict[str, Any]:  # type: ignore[assignment]
-        cfg = yaml.safe_load(CONFIG_PATH.read_text(encoding="utf-8"))
+        cfg = _load_slo_yaml()
         slo_cfg = cfg.get("slo", {})
         objective = float(slo_cfg.get("default_objective", 0.999))
         svcs = list(slo_cfg.get("edge_path_services", []))
@@ -572,7 +599,7 @@ def create_app(
 
     @v1.get("/topology", tags=["Configuration"], response_model=ApiResponse[dict[str, Any]], summary="Get service topology graph")
     def get_topology(request: Request = None) -> dict[str, Any]:  # type: ignore[assignment]
-        cfg = yaml.safe_load(CONFIG_PATH.read_text(encoding="utf-8")).get("slo", {})
+        cfg = _load_slo_yaml().get("slo", {})
         edge_set = set(cfg.get("edge_path_services", []))
         svcs = list(cfg.get("edge_path_services", [])) + list(cfg.get("off_path_services", []))
         nodes = [
@@ -670,28 +697,25 @@ def create_app(
         page_size: int = Query(default=20, ge=1, le=100),
         request: Request = None,  # type: ignore[assignment]
     ) -> dict[str, Any]:
-        all_items = store.list_incidents()
-        filtered = []
-        for inc in all_items:
-            dto = _incident_summary_dto(inc, store, version=store.get_incident_version(inc.id))
-            if severity and dto["severity"] != severity:
-                continue
-            if status and dto["status"] != status:
-                continue
-            if service and dto["primary_service"] != service:
-                continue
-            filtered.append(dto)
-        total = len(filtered)
-        total_pages = max(1, ceil(total / page_size)) if total else 0
-        start = (page - 1) * page_size
-        sliced = filtered[start : start + page_size]
+        eff_page = page if isinstance(page, int) else 1
+        eff_size = page_size if isinstance(page_size, int) else 20
+        page_data = store.list_incidents_page(
+            severity=severity,
+            status=status,
+            service=service,
+            page=eff_page,
+            page_size=eff_size,
+        )
+        sliced = [_incident_summary_dto(inc, version=ver, has_sim=has_sim) for inc, ver, has_sim in page_data["items"]]
+        total = page_data["total"]
+        total_pages = max(1, ceil(total / eff_size)) if total else 0
         pag = PaginationMeta(
-            page=page,
-            page_size=page_size,
+            page=eff_page,
+            page_size=eff_size,
             total_items=total,
             total_pages=total_pages,
-            has_next=page < total_pages,
-            has_previous=page > 1,
+            has_next=eff_page < total_pages,
+            has_previous=eff_page > 1,
         )
         return _ok(request, sliced, pagination=pag)
 
@@ -703,10 +727,10 @@ def create_app(
         summary="Get incident details",
     )
     def get_incident(incident_id: str, request: Request = None) -> dict[str, Any]:  # type: ignore[assignment]
-        inc = store.get_incident(incident_id)
-        if inc is None:
+        bundle = store.get_incident_bundle(incident_id)
+        if bundle is None:
             raise AppApiError(ErrorCode.INCIDENT_NOT_FOUND, f"Unknown incident: {incident_id}", [{"entity": "incident", "id": incident_id}])
-        return _ok(request, _incident_detail_dto(inc, store))
+        return _ok(request, _incident_detail_dto(bundle["incident"], store, bundle=bundle))
 
     @v1.patch(
         "/incidents/{incident_id}",
@@ -1177,8 +1201,8 @@ def create_app(
         limit: int = Query(default=50, ge=1, le=200),
         request: Request = None,  # type: ignore[assignment]
     ) -> dict[str, Any]:
-        events = store.get_history(entity_id)
-        sliced = events[:limit]
+        eff_limit = limit if isinstance(limit, int) else 50
+        events, total_items, next_cursor = store.get_history_page(entity_id, limit=eff_limit)
         items = [
             {
                 "id": e.id,
@@ -1189,14 +1213,14 @@ def create_app(
                 "summary": e.note,
                 "evidence_ids": [],
             }
-            for e in sliced
+            for e in events
         ]
         pag = PaginationMeta(
-            page_size=limit,
-            total_items=len(events),
-            has_next=len(events) > limit,
+            page_size=eff_limit,
+            total_items=total_items,
+            has_next=next_cursor is not None,
             has_previous=False,
-            next_cursor=events[limit].id if len(events) > limit else None,
+            next_cursor=next_cursor,
         )
         return _ok(request, items, pagination=pag)
 
@@ -1244,8 +1268,9 @@ def create_app(
         limit: int = Query(default=50, ge=1, le=100),
         request: Request = None,  # type: ignore[assignment]
     ) -> dict[str, Any]:
-        items = store.list_agent_runs(incident_id=incident_id, limit=limit)
-        pag = PaginationMeta(page=1, page_size=limit, total_items=len(items), total_pages=1, has_next=False, has_previous=False)
+        eff_limit = limit if isinstance(limit, int) else 50
+        items = store.list_agent_runs(incident_id=incident_id, limit=eff_limit)
+        pag = PaginationMeta(page=1, page_size=eff_limit, total_items=len(items), total_pages=1, has_next=False, has_previous=False)
         return _ok(request, items, pagination=pag)
 
     @v1.get("/agent/runs/{agent_run_id}", tags=["Platform"], response_model=ApiResponse[dict[str, Any]], summary="Get agent run trajectory")
