@@ -1,5 +1,5 @@
-import { TopologyView } from "@/features/console/operations-views";
+import { TopologyGraphView } from "@/features/topology/topology-graph";
 
 export default function TopologyPage() {
-  return <TopologyView />;
+  return <TopologyGraphView />;
 }

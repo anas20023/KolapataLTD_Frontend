@@ -103,3 +103,15 @@ Append date, changed paths, commands with exit codes, actual results and next ph
 - **Known gaps**:
   - Types in `src/types/api.ts` are provisional until backend exports `shared/openapi.json`; Vitest unit tests for 409/503/SSE reconnect and interactive backend integration are not yet run.
 - **Next phase**: Complete `02-api-state` OpenAPI freeze & unit tests, then refine `03-overview-incidents` through `07-integration-tests`.
+
+### 2026-12-04 — Animated React Flow Topology Visualization
+- **Changed / added paths**:
+  - `frontend/src/features/topology/topology-graph.tsx`
+  - `frontend/src/app/(console)/topology/page.tsx`, `frontend/src/app/globals.css`
+  - `frontend/src/features/console/operations-views.tsx`, `frontend/changelog.md`
+- **Commands & results**:
+  - `npx next typegen` → exit 0
+  - `npx tsc --noEmit` → exit 0
+  - `npm run lint` → exit 0
+  - `npm run build` → exit 0 (19/19 routes built)
+- **Next phase**: Complete `02-api-state` OpenAPI freeze & unit tests, then refine `03-overview-incidents` through `07-integration-tests`.

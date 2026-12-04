@@ -108,3 +108,20 @@
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
+
+@keyframes topology-dash {
+  to {
+    stroke-dashoffset: -20;
+  }
+}
+
+.react-flow__controls-button {
+  background: var(--card) !important;
+  color: var(--foreground) !important;
+  border-color: var(--border) !important;
+}
+
+.react-flow__controls-button:hover {
+  background: var(--accent) !important;
+}
+

@@ -2,6 +2,16 @@
 
 All notable modifications to `frontend/` are recorded here in reverse chronological order.
 
+## [2026-12-04] — Animated React Flow Topology Visualization
+- **Added**:
+  - `frontend/src/features/topology/topology-graph.tsx` — Interactive `@xyflow/react` v13 service dependency graph with custom `ServiceNode` (tier badges, status pulses, RPS, edge error rate with `N/A` for off-edge, owner & pod readiness), `AnimatedTrafficEdge` (SVG `<animateMotion>` flow packets, animated dashed stroke, `503 UO` fault markers), incident path highlight toggle, flow animation pause/play toggle, node inspector panel, MiniMap, Controls, and keyboard-accessible dependency table.
+- **Changed**:
+  - `frontend/src/app/(console)/topology/page.tsx` — Wired to `TopologyGraphView`.
+  - `frontend/src/app/globals.css` — Added `topology-dash` keyframe and theme-aligned `.react-flow__controls-button` styles.
+  - `frontend/src/features/console/operations-views.tsx` — Removed old static `TopologyView`.
+- **Verification**:
+  - `npx next typegen` (exit 0), `npx tsc --noEmit` (exit 0), `npm run lint` (exit 0), `npm run build` (exit 0, 19/19 routes).
+
 ## [2026-12-04] — Structured API Client, Swappable Mock Adapter & Console Views
 - **Added**:
   - `frontend/src/types/api.ts` — Provisional DTO contracts aligned with `shared/API_CONTRACT.md` and `pset_final-main/docs/API.md`.

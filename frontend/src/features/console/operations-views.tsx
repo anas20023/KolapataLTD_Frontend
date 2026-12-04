@@ -30,7 +30,6 @@ import {
   useRevisionsQuery,
   useServicesQuery,
   useSloQuery,
-  useTopologyQuery,
 } from "@/features/console/queries";
 import { DataSourceBanner } from "@/features/shared/data-source-banner";
 import { formatBstDateTime, formatPercent } from "@/lib/format";
@@ -158,101 +157,6 @@ export function ServicesSloView() {
                     </TableCell>
                     <TableCell className="text-right font-mono text-xs tabular-nums">
                       {formatPercent(s.internal_error_rate, 2)}
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </div>
-        </CardContent>
-      </Card>
-    </div>
-  );
-}
-
-export function TopologyView() {
-  const topologyQuery = useTopologyQuery();
-
-  if (topologyQuery.isLoading) {
-    return <LoadingState label="Loading Kolapata Pay topology..." rows={4} />;
-  }
-
-  if (topologyQuery.error && !topologyQuery.data) {
-    return (
-      <ErrorState
-        title="Unable to load topology"
-        message={
-          topologyQuery.error instanceof Error
-            ? topologyQuery.error.message
-            : "Backend unavailable"
-        }
-        onRetry={() => void topologyQuery.refetch()}
-      />
-    );
-  }
-
-  const nodes = topologyQuery.data?.nodes ?? [];
-  const edges = topologyQuery.data?.edges ?? [];
-
-  return (
-    <div className="space-y-5">
-      <div>
-        <h1 className="text-lg font-semibold tracking-tight">Service Topology</h1>
-        <p className="text-xs text-muted-foreground">
-          Authoritative 8-service Kolapata Pay dependency graph (core edge path &amp; off-edge)
-        </p>
-      </div>
-
-      <DataSourceBanner error={topologyQuery.error} hasStaleData={nodes.length > 0} />
-
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        {nodes.map((n) => (
-          <Card key={n.id}>
-            <CardHeader className="pb-2">
-              <div className="flex items-center justify-between gap-2">
-                <CardTitle className="font-mono text-xs">{n.label}</CardTitle>
-                <Badge variant="outline" className="font-mono text-[10px]">
-                  {n.status}
-                </Badge>
-              </div>
-              <CardDescription className="font-mono text-[11px]">
-                Tier: {n.tier} · {n.rps} rps
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="font-mono text-xs text-muted-foreground tabular-nums">
-              Edge error: {n.tier === "off-edge" ? "N/A" : formatPercent(n.error_rate, 2)}
-            </CardContent>
-          </Card>
-        ))}
-      </div>
-
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">Dependency Edges ({edges.length})</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <div className="overflow-x-auto">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Source</TableHead>
-                  <TableHead>Target</TableHead>
-                  <TableHead>Protocol</TableHead>
-                  <TableHead className="text-right">RPS</TableHead>
-                  <TableHead>Signal</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {edges.map((e) => (
-                  <TableRow key={e.id}>
-                    <TableCell className="font-mono text-xs">{e.source}</TableCell>
-                    <TableCell className="font-mono text-xs">{e.target}</TableCell>
-                    <TableCell className="text-xs">{e.protocol}</TableCell>
-                    <TableCell className="text-right font-mono text-xs tabular-nums">
-                      {e.rps}
-                    </TableCell>
-                    <TableCell className="font-mono text-xs text-muted-foreground">
-                      {e.note || "normal"}
                     </TableCell>
                   </TableRow>
                 ))}
