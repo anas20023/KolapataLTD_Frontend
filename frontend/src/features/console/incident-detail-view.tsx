@@ -104,7 +104,7 @@ export function IncidentDetailView({ id }: { id: string }) {
 
   // Plan, approval, execution, verification, closure state
   const [ladderLevel, setLadderLevel] = useState("roll_back");
-  const [planIdInput, setPlanIdInput] = useState("PLAN-001");
+  const [planIdInput, setPlanIdInput] = useState("");
   const [approvalRationale, setApprovalRationale] = useState("");
   const [verifyNote, setVerifyNote] = useState("Edge SLI recovered to 99.95%");
   const [budgetConsumed, setBudgetConsumed] = useState("0.0164");
@@ -131,6 +131,7 @@ export function IncidentDetailView({ id }: { id: string }) {
   }
 
   const inc = detailQuery.data;
+  const effectivePlanId = planIdInput.trim() || inc.plan?.id || "";
   const history = historyQuery.data?.items ?? [];
   const primaryCandidate = inc.attribution.candidates[0];
 
@@ -630,9 +631,9 @@ export function IncidentDetailView({ id }: { id: string }) {
 
               <div className="flex flex-col gap-2 border-t border-border pt-3 sm:flex-row sm:items-center">
                 <Input
-                  value={planIdInput}
+                  value={effectivePlanId}
                   onChange={(e) => setPlanIdInput(e.target.value)}
-                  placeholder="plan_id (e.g. PLAN-001)"
+                  placeholder={inc.plan?.id || "Propose a plan first"}
                   className="h-8 w-36 font-mono text-xs"
                   aria-label="Plan ID"
                 />
@@ -647,12 +648,12 @@ export function IncidentDetailView({ id }: { id: string }) {
                   <Button
                     type="button"
                     size="sm"
-                    disabled={approvalMutation.isPending}
+                    disabled={approvalMutation.isPending || !effectivePlanId}
                     onClick={() =>
                       void runCommand("Approve plan", () =>
                         approvalMutation.mutateAsync({
                           incidentId: inc.id,
-                          planId: planIdInput,
+                          planId: effectivePlanId,
                           decision: "approve",
                           actor,
                           rationale: approvalRationale || "Approved in console",
@@ -666,12 +667,12 @@ export function IncidentDetailView({ id }: { id: string }) {
                     type="button"
                     size="sm"
                     variant="outline"
-                    disabled={approvalMutation.isPending}
+                    disabled={approvalMutation.isPending || !effectivePlanId}
                     onClick={() =>
                       void runCommand("Reject plan", () =>
                         approvalMutation.mutateAsync({
                           incidentId: inc.id,
-                          planId: planIdInput,
+                          planId: effectivePlanId,
                           decision: "reject",
                           actor,
                           rationale: approvalRationale || "Rejected in console",
@@ -685,12 +686,12 @@ export function IncidentDetailView({ id }: { id: string }) {
                     type="button"
                     size="sm"
                     variant="destructive"
-                    disabled={approvalMutation.isPending}
+                    disabled={approvalMutation.isPending || !effectivePlanId}
                     onClick={() =>
                       void runCommand("Escalate plan", () =>
                         approvalMutation.mutateAsync({
                           incidentId: inc.id,
-                          planId: planIdInput,
+                          planId: effectivePlanId,
                           decision: "escalate",
                           actor,
                           rationale: approvalRationale || "Escalated in console",
