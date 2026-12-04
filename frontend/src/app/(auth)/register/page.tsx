@@ -1,23 +1,17 @@
 "use client";
 
 import { useState } from "react";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
-import { AlertTriangle, Loader2 } from "lucide-react";
-import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardFooter,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import {
+  AuthCard,
+  AuthField,
+  AuthPasswordInput,
+  authInputClassName,
+} from "@/features/auth/auth-card";
 import { authClient } from "@/lib/auth-client";
 
 const registerSchema = z
@@ -65,114 +59,64 @@ export default function RegisterPage() {
   }
 
   return (
-    <Card className="border-border bg-card">
-      <CardHeader className="space-y-1">
-        <CardTitle className="text-xl font-semibold">Create account</CardTitle>
-        <CardDescription className="text-xs">
-          Register an operator account for the Kolapata Pay SRE console.
-        </CardDescription>
-      </CardHeader>
+    <AuthCard
+      title="Create account"
+      description="Register an operator account for the Kolapata Pay SRE console."
+      serverError={serverError}
+      submitLabel="Create account"
+      submittingLabel="Creating account..."
+      isSubmitting={isSubmitting}
+      onSubmit={handleSubmit(onSubmit)}
+      footerPrompt="Already registered?"
+      footerLinkLabel="Sign in"
+      footerLinkHref="/login"
+    >
+      <AuthField id="name" label="Full name" error={errors.name?.message}>
+        <Input
+          id="name"
+          type="text"
+          autoComplete="name"
+          placeholder="Amina Rahman"
+          aria-invalid={Boolean(errors.name)}
+          className={authInputClassName}
+          {...register("name")}
+        />
+      </AuthField>
 
-      <form onSubmit={handleSubmit(onSubmit)} noValidate>
-        <CardContent className="space-y-4">
-          {serverError ? (
-            <Alert variant="destructive">
-              <AlertTriangle className="size-4" aria-hidden="true" />
-              <AlertDescription className="text-xs">{serverError}</AlertDescription>
-            </Alert>
-          ) : null}
+      <AuthField id="email" label="Email" error={errors.email?.message}>
+        <Input
+          id="email"
+          type="email"
+          autoComplete="email"
+          placeholder="operator@kolapata.local"
+          aria-invalid={Boolean(errors.email)}
+          className={authInputClassName}
+          {...register("email")}
+        />
+      </AuthField>
 
-          <div className="space-y-1.5">
-            <label htmlFor="name" className="text-xs font-medium text-foreground">
-              Full name
-            </label>
-            <Input
-              id="name"
-              type="text"
-              autoComplete="name"
-              placeholder="Amina Rahman"
-              aria-invalid={Boolean(errors.name)}
-              {...register("name")}
-            />
-            {errors.name ? (
-              <p className="text-xs text-destructive">{errors.name.message}</p>
-            ) : null}
-          </div>
+      <AuthField id="password" label="Password" error={errors.password?.message}>
+        <AuthPasswordInput
+          id="password"
+          autoComplete="new-password"
+          hasError={Boolean(errors.password)}
+          registration={register("password")}
+        />
+      </AuthField>
 
-          <div className="space-y-1.5">
-            <label htmlFor="email" className="text-xs font-medium text-foreground">
-              Email
-            </label>
-            <Input
-              id="email"
-              type="email"
-              autoComplete="email"
-              placeholder="operator@kolapata.local"
-              aria-invalid={Boolean(errors.email)}
-              {...register("email")}
-            />
-            {errors.email ? (
-              <p className="text-xs text-destructive">{errors.email.message}</p>
-            ) : null}
-          </div>
-
-          <div className="space-y-1.5">
-            <label htmlFor="password" className="text-xs font-medium text-foreground">
-              Password
-            </label>
-            <Input
-              id="password"
-              type="password"
-              autoComplete="new-password"
-              aria-invalid={Boolean(errors.password)}
-              {...register("password")}
-            />
-            {errors.password ? (
-              <p className="text-xs text-destructive">{errors.password.message}</p>
-            ) : null}
-          </div>
-
-          <div className="space-y-1.5">
-            <label
-              htmlFor="confirmPassword"
-              className="text-xs font-medium text-foreground"
-            >
-              Confirm password
-            </label>
-            <Input
-              id="confirmPassword"
-              type="password"
-              autoComplete="new-password"
-              aria-invalid={Boolean(errors.confirmPassword)}
-              {...register("confirmPassword")}
-            />
-            {errors.confirmPassword ? (
-              <p className="text-xs text-destructive">
-                {errors.confirmPassword.message}
-              </p>
-            ) : null}
-          </div>
-        </CardContent>
-
-        <CardFooter className="flex flex-col gap-3 pt-2">
-          <Button type="submit" className="w-full" disabled={isSubmitting}>
-            {isSubmitting ? (
-              <>
-                <Loader2 className="size-4 animate-spin" aria-hidden="true" />
-                Creating account...
-              </>
-            ) : (
-              "Create account"
-            )}
-          </Button>
-          <p className="text-center text-xs text-muted-foreground">
-            Already registered?{" "}
-            <Link href="/login" className="text-primary underline-offset-4 hover:underline">
-              Sign in
-            </Link>
-          </p>
-        </CardFooter>
-      </form>
-    </Card>
+      <AuthField
+        id="confirmPassword"
+        label="Confirm password"
+        error={errors.confirmPassword?.message}
+      >
+        <AuthPasswordInput
+          id="confirmPassword"
+          autoComplete="new-password"
+          placeholder="Re-enter your password"
+          hasError={Boolean(errors.confirmPassword)}
+          registration={register("confirmPassword")}
+        />
+      </AuthField>
+    </AuthCard>
   );
 }

@@ -2,6 +2,20 @@
 
 All notable modifications to `frontend/` are recorded here in reverse chronological order.
 
+## [2026-12-04] — Login & Registration UI Consistency Fix
+- **Issues fixed**:
+  - Removed the `<form>` + `Card` zero-gap / uneven `pt-2` footer padding bug where `CardContent` sat flush against `CardFooter` with asymmetric top/bottom footer padding.
+  - Replaced duplicated card/form/alert/footer markup across `login` and `register` with a shared `AuthCard`, `AuthField`, and `AuthPasswordInput` (`h-9` inputs, higher-contrast dark/light input surface, password visibility toggles, and `border-destructive/40 bg-destructive/10` error alerts).
+  - Extracted `ThemeToggle` so `(auth)/layout.tsx` and `TopBar` share one dark/light theme switcher.
+  - Balanced `(auth)/layout.tsx` header/footer framing (`max-w-[420px]` centered card, header bar, consistent footer).
+- **Changed / added**:
+  - `frontend/src/components/shell/theme-toggle.tsx` (new)
+  - `frontend/src/features/auth/auth-card.tsx` (new)
+  - `frontend/src/app/(auth)/{layout.tsx,login/page.tsx,register/page.tsx}`
+  - `frontend/src/components/shell/top-bar.tsx`
+- **Verification**:
+  - `npx next typegen` (exit 0), `npx tsc --noEmit` (exit 0), `npm run lint` (exit 0), `npm run build` (exit 0, 17/17 routes).
+
 ## [2026-12-04] — Documentation Rules, Changelog & Process Enforcement
 - **Added**:
   - `frontend/devrules.md` — Frontend architecture, Next.js 16 `cacheComponents`, Prisma 7 + pooled PostgreSQL, `design-taste-frontend`, and post-modification logging rules.

@@ -8,10 +8,8 @@ import {
   Bot,
   LogOut,
   Menu,
-  Moon,
   PowerOff,
   ShieldCheck,
-  Sun,
   User,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -30,6 +28,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { ThemeToggle } from "@/components/shell/theme-toggle";
 import { authClient, useSession } from "@/lib/auth-client";
 import { formatBstTime } from "@/lib/format";
 import { useUiStore } from "@/stores/ui";
@@ -57,8 +56,6 @@ function BstClock() {
 export function TopBar() {
   const router = useRouter();
   const { data: session } = useSession();
-  const theme = useUiStore((s) => s.theme);
-  const toggleTheme = useUiStore((s) => s.toggleTheme);
   const setMobileNavOpen = useUiStore((s) => s.setMobileNavOpen);
 
   const isMockMode = process.env.NEXT_PUBLIC_MOCK_MODE === "true";
@@ -124,30 +121,7 @@ export function TopBar() {
 
         <BstClock />
 
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                type="button"
-                variant="outline"
-                size="icon-sm"
-                onClick={toggleTheme}
-                aria-label={
-                  theme === "dark" ? "Switch to light theme" : "Switch to dark theme"
-                }
-              >
-                {theme === "dark" ? (
-                  <Sun className="size-3.5" aria-hidden="true" />
-                ) : (
-                  <Moon className="size-3.5" aria-hidden="true" />
-                )}
-              </Button>
-            }
-          />
-          <TooltipContent>
-            {theme === "dark" ? "Light theme" : "Dark theme"}
-          </TooltipContent>
-        </Tooltip>
+        <ThemeToggle />
 
         <DropdownMenu>
           <DropdownMenuTrigger

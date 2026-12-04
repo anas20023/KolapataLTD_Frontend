@@ -66,3 +66,16 @@ Append date, changed paths, commands with exit codes, actual results and next ph
   - `npm run lint` → exit 0
   - `npm run build` → exit 0 (17/17 routes built)
 - **Next phase**: `02-api-state` (remember to update `PROGRESS.md` and `changelog.md` after every modification)
+
+### 2026-12-04 — Login & Registration UI Consistency Fix
+- **Changed / added paths**:
+  - `frontend/src/components/shell/theme-toggle.tsx`, `frontend/src/components/shell/top-bar.tsx`
+  - `frontend/src/features/auth/auth-card.tsx`
+  - `frontend/src/app/(auth)/{layout.tsx,login/page.tsx,register/page.tsx}`
+  - `frontend/changelog.md`
+- **Commands & results**:
+  - `npx next typegen` → exit 0
+  - `npx tsc --noEmit` → exit 0
+  - `npm run lint` → exit 0
+  - `npm run build` → exit 0 (17/17 routes built)
+- **Next phase**: `02-api-state`
