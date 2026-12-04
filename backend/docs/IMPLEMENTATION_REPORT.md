@@ -15,7 +15,7 @@
 - Removed the static hardcoded JSON proposal payload inside `POST /api/v1/agent/runs`.
 - Removed client-trusted `body.approved` (action execution) and `body.recovered` (verification) HTTP shortcuts in `adapters/api.py`.
 - Replaced in-process `app.state.autonomy` / `app.state.kill_switch_engaged` with shared PostgreSQL `platform_settings`.
-- Replaced incompatible `{success, data, meta, error}` wrapper on REST endpoints with `frontend/src/types/api.ts`-compatible list (`{items, total, next_cursor, source}`), direct detail DTOs, and `{error, message, detail, fields?}` error JSON + `CORSMiddleware`.
+- Replaced incompatible direct JSON responses on P5 routes with the unified `{ "success", "data", "meta", "error" }` `ApiResponse[T]` / `ApiErrorResponse` envelope (`PaginationMeta`, `X-Request-Id`, `CORSMiddleware`) across ALL `/api/v1/*` and `/health/*` endpoints per [API_RESPONSE_ARCHITECTURE.md](API_RESPONSE_ARCHITECTURE.md).
 
 ### Added / Upgraded
 1. **Isolated Simulation Runs & Zero Answer Leakage** (`adapters/simulation.py`, `alembic/versions/0003_p5_simulation_agent_controls.py`, `adapters/db.py`):

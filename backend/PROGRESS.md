@@ -16,6 +16,16 @@ All phases initially NOT STARTED.
 ## Session log
 Append date, changed paths, commands with exit codes, actual results and next phase. Do not mark PASS without a real run.
 
+### 2026-12-05 — Standardized `{success, data, meta, error}` API Envelope Restored Across All Routes + Live Gemini Verified
+- **Changed / added paths**:
+  - `backend/src/cha_bagan/adapters/{api_schemas,api,reasoning,startup_checks}.py` (restored `ApiResponse`/`ApiErrorResponse`/`PaginationMeta` across all `/api/v1/*` and `/health/*` routes; added `httpx2.HTTPError` fallback handling; updated default model to `gemini-3.5-flash-lite`)
+  - `backend/tests/{test_api,test_r13_r17,test_p3_agent_and_i_to_r,test_p5_gemini_rag_simulation}.py`
+  - `backend/docs/{API_RESPONSE_ARCHITECTURE,IMPLEMENTATION_REPORT}.md`, `backend/RULES.md`, `backend/ARCHITECTURE.md`, `backend/README.md`, `backend/CHANGELOG.md`
+- **Commands & results**:
+  - `backend\.venv\Scripts\ruff.exe check backend\src backend\tests` → exit 0 (`All checks passed!`)
+  - `backend\.venv\Scripts\python.exe -m pytest backend\tests -q` → exit 0 (`56 passed`)
+  - Live Gemini native tool-calling run (`gemini-3.5-flash-lite`, Scenario A): `ADAPTER: gemini`, `FALLBACK: None`, 9 tool calls + 4 Hybrid RAG chunks, exact `DestinationRule/ledger-service` attribution with real evidence IDs.
+
 ### 2026-12-05 — P5 Complete: Gemini Native Tool Calling, Hybrid RAG, Simulation Isolation & Frontend Contract
 - **Changed / added paths**:
   - `backend/pyproject.toml`, `backend/.env.example`, `backend/config/agent.yaml`

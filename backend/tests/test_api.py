@@ -45,7 +45,16 @@ def _fake_request(rid: str = "req_test123"):
     return SimpleNamespace(state=SimpleNamespace(request_id=rid))
 
 
-def test_api_v1_frontend_contract_and_seed() -> None:
+def _assert_success_envelope(body: dict, expected_rid: str | None = None) -> None:
+    assert body["success"] is True
+    assert body["error"] is None
+    assert body["meta"]["api_version"] == "v1"
+    assert body["meta"]["timestamp"].endswith("Z")
+    if expected_rid:
+        assert body["meta"]["request_id"] == expected_rid
+
+
+def test_api_v1_swagger_envelope_and_seed() -> None:
     app = create_app("sqlite:///:memory:", seed=True)
     schema = app.openapi()
     assert schema["info"]["title"] == "CHA-BAGAN OPS AI"
@@ -74,32 +83,39 @@ def test_api_v1_frontend_contract_and_seed() -> None:
     ):
         assert path in schema["paths"]
 
-    assert _route(app, "/health/live")() == {"status": "ok"}
+    req = _fake_request("req_abc")
+    live = _route(app, "/health/live")(req)
+    _assert_success_envelope(live, "req_abc")
+    assert live["data"] == {"status": "ok"}
 
-    incidents = _route(app, "/api/v1/incidents")(page=1, page_size=20)
-    assert incidents["total"] >= 1
-    assert incidents["items"][0]["id"] == "INC-001"
-    assert incidents["source"] in {"fixture", "live"}
+    incidents = _route(app, "/api/v1/incidents")(page=1, page_size=20, request=req)
+    _assert_success_envelope(incidents, "req_abc")
+    assert incidents["meta"]["pagination"]["total_items"] >= 1
+    assert incidents["data"][0]["id"] == "INC-001"
 
-    obs = _route(app, "/api/v1/observations")(service=None, kind=None, run_id=None, limit=50)
-    assert len(obs["items"]) >= 1
-    revs = _route(app, "/api/v1/revisions")(object_name=None, source=None, limit=50)
-    assert len(revs["items"]) >= 1
+    obs = _route(app, "/api/v1/observations")(service=None, kind=None, run_id=None, limit=50, request=req)
+    _assert_success_envelope(obs, "req_abc")
+    assert len(obs["data"]) >= 1
+
+    revs = _route(app, "/api/v1/revisions")(object_name=None, source=None, limit=50, request=req)
+    _assert_success_envelope(revs, "req_abc")
+    assert len(revs["data"]) >= 1
     assert seed_from_fixtures(app.state.store) == 0
 
 
-def test_api_error_bodies_and_validation_handler() -> None:
+def test_api_error_envelopes_and_validation_handler() -> None:
     app = create_app("sqlite:///:memory:", seed=False)
     req = _fake_request("req_err")
 
     with pytest.raises(AppApiError) as exc_info:
-        _route(app, "/api/v1/incidents/{incident_id}")("UNKNOWN-999")
+        _route(app, "/api/v1/incidents/{incident_id}")("UNKNOWN-999", req)
     resp = app_api_error_handler(req, exc_info.value)  # type: ignore[arg-type]
     assert resp.status_code == 404
     body = json.loads(resp.body)
-    assert body["error"] == ErrorCode.INCIDENT_NOT_FOUND.value
-    assert "UNKNOWN-999" in body["message"]
-    assert resp.headers["X-Request-Id"] == "req_err"
+    assert body["success"] is False
+    assert body["data"] is None
+    assert body["meta"]["request_id"] == "req_err"
+    assert body["error"]["code"] == ErrorCode.INCIDENT_NOT_FOUND.value
 
     val_exc = RequestValidationError(
         [{"loc": ("query", "page_size"), "msg": "Input should be <= 100", "type": "less_than_equal"}]
@@ -107,8 +123,9 @@ def test_api_error_bodies_and_validation_handler() -> None:
     vresp = validation_error_handler(req, val_exc)
     assert vresp.status_code == 422
     vbody = json.loads(vresp.body)
-    assert vbody["error"] == ErrorCode.VALIDATION_ERROR.value
-    assert "query.page_size" in vbody["fields"]
+    assert vbody["success"] is False
+    assert vbody["error"]["code"] == ErrorCode.VALIDATION_ERROR.value
+    assert vbody["error"]["details"][0]["field"] == "query.page_size"
 
 
 def test_api_full_lifecycle_through_closure() -> None:
@@ -131,12 +148,15 @@ def test_api_full_lifecycle_through_closure() -> None:
         {"evidence_id": "POST-OBS-002", "name": "edge_error_rate", "value": 0.0005, "cause_removed": True},
         phase="post_action",
     )
+    req = _fake_request("req_life")
 
     patched = _route(app, "/api/v1/incidents/{incident_id}", "PATCH")(
         "INC-002",
         IncidentPatchRequest(severity=Severity.SEV_1, severity_reason="Confirmed page", actor="sre-demo"),
+        req,
     )
-    assert patched["severity"] == "SEV-1"
+    _assert_success_envelope(patched, "req_life")
+    assert patched["data"]["severity"] == "SEV-1"
 
     attr = _route(app, "/api/v1/incidents/{incident_id}/attribution", "POST")(
         "INC-002",
@@ -151,39 +171,51 @@ def test_api_full_lifecycle_through_closure() -> None:
             ruled_out=["pod_crash: all ready"],
             actor="sre-demo",
         ),
+        req,
     )
-    assert attr["status"] == "ATTRIBUTED"
+    _assert_success_envelope(attr, "req_life")
+    assert attr["data"]["status"] == "ATTRIBUTED"
 
     plan = _route(app, "/api/v1/incidents/{incident_id}/plans", "POST")(
         "INC-002",
         PlanRequest(target="DestinationRule/ledger-service", actor="platform-planner"),
+        req,
     )
-    plan_id = plan["plan_id"]
-    assert plan["incident_status"] == "AWAITING_APPROVAL"
+    _assert_success_envelope(plan, "req_life")
+    plan_id = plan["data"]["plan_id"]
+    assert plan["data"]["incident_status"] == "AWAITING_APPROVAL"
 
     approved = _route(app, "/api/v1/incidents/{incident_id}/approvals", "POST")(
         "INC-002",
         ApprovalRequest(plan_id=plan_id, decision="approve", actor="sre-demo"),
+        req,
     )
-    assert approved["incident_status"] == "EXECUTING"
+    _assert_success_envelope(approved, "req_life")
+    assert approved["data"]["incident_status"] == "EXECUTING"
 
     executed = _route(app, "/api/v1/incidents/{incident_id}/actions", "POST")(
         "INC-002",
         ActionRequest(action="roll_back", target="DestinationRule/ledger-service", actor="sre-demo", idempotency_key="k-life-1", plan_id=plan_id),
+        req,
     )
-    assert executed["replayed"] is False
+    _assert_success_envelope(executed, "req_life")
+    assert executed["data"]["replayed"] is False
 
     verified = _route(app, "/api/v1/incidents/{incident_id}/verification", "POST")(
         "INC-002",
         VerificationRequest(actor="slo-verifier", hold_seconds=300),
+        req,
     )
-    assert verified["recovered"] is True
+    _assert_success_envelope(verified, "req_life")
+    assert verified["data"]["recovered"] is True
 
     closed = _route(app, "/api/v1/incidents/{incident_id}/closure", "POST")(
         "INC-002",
         ClosureRequest(actor="sre-demo", budget_consumed=0.0164),
+        req,
     )
-    assert closed["status"] == "RESOLVED"
+    _assert_success_envelope(closed, "req_life")
+    assert closed["data"]["status"] == "RESOLVED"
 
 
 def test_api_self_heal_safety_refusal() -> None:
@@ -197,9 +229,11 @@ def test_api_self_heal_safety_refusal() -> None:
             status=IncidentStatus.AWAITING_APPROVAL,
         )
     )
+    req = _fake_request("req_sh")
     with pytest.raises(AppApiError) as exc:
         _route(app, "/api/v1/incidents/{incident_id}/actions", "POST")(
             "INC-003",
             ActionRequest(action="roll_back", target="DestinationRule/ledger-service", actor="auto-agent", idempotency_key="k-sh", self_heal_active=True),
+            req,
         )
     assert exc.value.code == ErrorCode.SAFETY_CHECK_FAILED
