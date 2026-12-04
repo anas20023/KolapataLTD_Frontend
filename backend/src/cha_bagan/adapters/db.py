@@ -141,6 +141,14 @@ class OutboxEventRow(Base):
     )
 
 
+class WorkerHeartbeatRow(Base):
+    __tablename__ = "worker_heartbeats"
+
+    worker_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    last_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    status: Mapped[str] = mapped_column(String(32), default="READY")
+
+
 class SqlAlchemyAuditStore:
     def __init__(self, database_url: str, create_schema: bool = True) -> None:
         normalized = normalize_database_url(database_url)
@@ -360,6 +368,109 @@ class SqlAlchemyAuditStore:
                 requires_approval=row.requires_approval,
                 approval_state=row.approval_state,
             )
+
+    def record_worker_heartbeat(self, worker_id: str, now_utc: datetime | None = None, status: str = "READY") -> None:
+        ts = now_utc or datetime.now(UTC)
+        with self._session_factory() as session:
+            row = session.get(WorkerHeartbeatRow, worker_id)
+            if row is None:
+                session.add(WorkerHeartbeatRow(worker_id=worker_id, last_seen=ts, status=status))
+            else:
+                row.last_seen = ts
+                row.status = status
+            session.commit()
+
+    def get_worker_heartbeat_age_s(self, now_utc: datetime | None = None) -> float | None:
+        now = now_utc or datetime.now(UTC)
+        with self._session_factory() as session:
+            row = session.scalars(
+                select(WorkerHeartbeatRow).order_by(WorkerHeartbeatRow.last_seen.desc())
+            ).first()
+            if row is None:
+                return None
+            last = row.last_seen.replace(tzinfo=UTC) if row.last_seen.tzinfo is None else row.last_seen
+            return max(0.0, (now - last).total_seconds())
+
+    def enqueue_outbox(self, event_id: str, event_type: str, payload: dict[str, Any]) -> None:
+        with self._session_factory() as session:
+            if session.get(OutboxEventRow, event_id) is None:
+                session.add(
+                    OutboxEventRow(
+                        id=event_id,
+                        event_type=event_type,
+                        payload=payload,
+                        status="PENDING",
+                        created_at=datetime.now(UTC),
+                    )
+                )
+                session.commit()
+
+    def claim_pending_outbox(self, limit: int = 10) -> list[dict[str, Any]]:
+        with self._session_factory() as session:
+            stmt = (
+                select(OutboxEventRow)
+                .where(OutboxEventRow.status == "PENDING")
+                .order_by(OutboxEventRow.created_at)
+                .limit(limit)
+            )
+            if not str(self.engine.url).startswith("sqlite"):
+                stmt = stmt.with_for_update(skip_locked=True)
+            rows = session.scalars(stmt).all()
+            claimed: list[dict[str, Any]] = []
+            for r in rows:
+                r.status = "PROCESSING"
+                claimed.append(
+                    {
+                        "id": r.id,
+                        "event_type": r.event_type,
+                        "payload": r.payload,
+                        "created_at": r.created_at.replace(tzinfo=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+                        if r.created_at.tzinfo is None
+                        else r.created_at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    }
+                )
+            session.commit()
+            return claimed
+
+    def mark_outbox_done(self, event_id: str) -> None:
+        with self._session_factory() as session:
+            row = session.get(OutboxEventRow, event_id)
+            if row is not None:
+                row.status = "DONE"
+                session.commit()
+
+    def requeue_stuck_outbox(self) -> int:
+        with self._session_factory() as session:
+            rows = session.scalars(select(OutboxEventRow).where(OutboxEventRow.status == "PROCESSING")).all()
+            for r in rows:
+                r.status = "PENDING"
+            session.commit()
+            return len(rows)
+
+    def pending_outbox_count(self) -> int:
+        with self._session_factory() as session:
+            return len(session.scalars(select(OutboxEventRow).where(OutboxEventRow.status == "PENDING")).all())
+
+    def list_outbox_events(self, last_event_id: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+        with self._session_factory() as session:
+            rows = session.scalars(select(OutboxEventRow).order_by(OutboxEventRow.created_at)).all()
+            if last_event_id:
+                ids = [r.id for r in rows]
+                if last_event_id in ids:
+                    rows = rows[ids.index(last_event_id) + 1 :]
+            return [
+                {
+                    "id": r.id,
+                    "type": r.event_type,
+                    "timestamp": r.created_at.replace(tzinfo=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+                    if r.created_at.tzinfo is None
+                    else r.created_at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "request_id": r.payload.get("request_id", "req_outbox"),
+                    "version": "v1",
+                    "payload": r.payload,
+                }
+                for r in rows[:limit]
+            ]
 
     @staticmethod
     def _to_incident(row: IncidentRow) -> Incident:
