@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import event
 
 from cha_bagan.adapters.api import (
     ActionRequest,
@@ -257,6 +258,77 @@ def test_vertical_slice_db_controls_no_client_shortcuts_and_standardized_envelop
         inc_id, ClosureRequest(budget_consumed=0.014)
     )
     assert closed["data"]["status"] == "RESOLVED"
+
+
+def test_hot_endpoints_avoid_n_plus_one_queries(tmp_path) -> None:
+    db_url = f"sqlite:///{tmp_path / 'perf.db'}"
+    store = SqlAlchemyAuditStore(db_url)
+    seed_demo_incidents(store, per_scenario=5)
+    app = create_app(db_url, seed=False)
+    # Grab the internal store engine used by the app's route closures via /health/ready or reuse db_url;
+    # better: bind SQLite listener directly to store.engine when testing store + inspect app's store routes.
+    # Re-create store and check app routes via counting SQL statements on all engines created isn't needed if we extract engine:
+    list_fn = _route(app, "/api/v1/incidents")
+    detail_fn = _route(app, "/api/v1/incidents/{incident_id}")
+    status_fn = _route(app, "/api/v1/platform/status")
+    history_fn = _route(app, "/api/v1/history/{entity_id}")
+    metrics_fn = _route(app, "/metrics")
+
+    # Warm settings row once (startup lifespan creates/fetches 'global')
+    status_fn()
+
+    # Locate the store bound to list_fn closure to instrument its exact SQLAlchemy engine
+    app_store = next(
+        cell.cell_contents
+        for cell in (list_fn.__closure__ or ())
+        if isinstance(cell.cell_contents, SqlAlchemyAuditStore)
+    )
+    queries: list[str] = []
+
+    def _count_sql(*_args: object) -> None:
+        queries.append("sql")
+
+    event.listen(app_store.engine, "before_cursor_execute", _count_sql)
+    try:
+        queries.clear()
+        page_res = list_fn(page=1, page_size=20)
+        assert len(queries) == 1, f"list_incidents executed {len(queries)} queries (expected 1)"
+        assert len(page_res["data"]) == 20
+        assert page_res["meta"]["pagination"]["total_items"] == 45
+
+        queries.clear()
+        sev_res = list_fn(severity="SEV-1", page=1, page_size=10)
+        assert len(queries) == 1
+        assert all(it["severity"] == "SEV-1" for it in sev_res["data"])
+
+        queries.clear()
+        svc_res = list_fn(service="gateway-edge", page=1, page_size=10)
+        assert len(queries) == 1
+        assert len(svc_res["data"]) > 0
+        assert all(it["primary_service"] == "gateway-edge" for it in svc_res["data"])
+
+        queries.clear()
+        det = detail_fn("INC-DEMO-0001")
+        assert len(queries) <= 2, f"get_incident executed {len(queries)} queries (expected <=2)"
+        assert det["data"]["id"] == "INC-DEMO-0001"
+
+        queries.clear()
+        st_res = status_fn()
+        assert len(queries) == 1, f"platform/status executed {len(queries)} queries (expected 1)"
+        assert st_res["success"] is True
+
+        queries.clear()
+        hist_res = history_fn("all", limit=10)
+        assert len(queries) == 1, f"history/all executed {len(queries)} queries (expected 1)"
+        assert len(hist_res["data"]) == 10
+        assert hist_res["meta"]["pagination"]["has_next"] is True
+
+        queries.clear()
+        met_res = metrics_fn()
+        assert len(queries) == 1, f"/metrics executed {len(queries)} queries (expected 1)"
+        assert b"cha_bagan_incidents_total 45" in met_res.body
+    finally:
+        event.remove(app_store.engine, "before_cursor_execute", _count_sql)
 
 
 def test_live_telemetry_degraded_without_endpoints() -> None:
