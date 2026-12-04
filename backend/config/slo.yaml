@@ -1,0 +1,49 @@
+# Externalized SLO, exclusion, burn-rate ladder, and guardrail configuration.
+# Changing objective (e.g. 0.999 -> 0.99) recomputes everything from stored data.
+
+slo:
+  default_objective: 0.999
+  window_days: 30
+  edge_service: gateway-edge
+  edge_path_services:
+    - gateway-edge
+    - payments-api
+    - ledger-service
+    - kyc-service
+    - fx-rates-service
+  off_path_services:
+    - settlement-service
+    - notification-service
+    - fx-rates-cache
+
+exclusions:
+  exclude_canary: true
+  exclude_mesh_rate_limited: true
+  exclude_retries: true
+
+burn_rate_ladder:
+  - tier: 1
+    long_window_minutes: 60
+    short_window_minutes: 5
+    threshold: 14.4
+    action: page
+  - tier: 2
+    long_window_minutes: 360
+    short_window_minutes: 30
+    threshold: 6.0
+    action: page
+  - tier: 3
+    long_window_minutes: 1440
+    short_window_minutes: 120
+    threshold: 3.0
+    action: page
+  - tier: 4
+    long_window_minutes: 4320
+    short_window_minutes: 360
+    threshold: 1.0
+    action: page
+
+guardrails:
+  human_recency_minutes: 30
+  emergency_prefix: "EMERGENCY-"
+  default_autonomy_level: L1
