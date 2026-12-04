@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from dotenv import load_dotenv
 from sqlalchemy import (
     JSON,
     Boolean,
@@ -35,6 +36,7 @@ from cha_bagan.domain.models import (
 )
 
 ENV_PATH = Path(__file__).resolve().parents[3] / ".env"
+load_dotenv(ENV_PATH, override=False)
 
 
 def normalize_database_url(url: str) -> str:
