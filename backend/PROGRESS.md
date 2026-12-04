@@ -16,6 +16,15 @@ All phases initially NOT STARTED.
 ## Session log
 Append date, changed paths, commands with exit codes, actual results and next phase. Do not mark PASS without a real run.
 
+### 2026-12-04 — Standardized API Envelope, Error Registry & Fixture Seeder
+- **Changed / added paths**:
+  - `backend/src/cha_bagan/adapters/api_schemas.py` (`ApiResponse[T]`, `ApiErrorResponse`, `ApiMeta`, `PaginationMeta`, `ErrorCode`, `AppApiError`)
+  - `backend/src/cha_bagan/adapters/seed.py` (`seed_from_fixtures` for Scenario A `INC-001`)
+  - `backend/src/cha_bagan/adapters/api.py` (`/api/v1/*`, `/health/live`, `/health/ready`, `/metrics`, global exception handlers, `X-Request-Id` middleware)
+  - `backend/tests/test_api.py`, `backend/docs/postman/cha-bagan-ops-ai.postman_collection.json`, `backend/TASKS.md`, `backend/CHANGELOG.md`
+- **Commands & results**:
+  - `backend\.venv\Scripts\python.exe -m pytest backend\tests -v` → exit 0 (`21 passed in 2.59s`)
+
 ### 2026-12-04 — Standardized API Response Architecture Documentation (Backend Scope)
 - **Changed / added paths**:
   - `backend/docs/API_RESPONSE_ARCHITECTURE.md` (new: unified `{success, data, meta, error}` envelope, `PaginationMeta`, 26-code `ErrorCode` catalog, `VALIDATION_ERROR` format, SSE/binary/health/metrics exceptions, backend Pydantic/exception/middleware requirements, frontend integration draft, backward-compatibility migration plan, and compliance checklist)

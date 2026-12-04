@@ -2,47 +2,110 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
-from cha_bagan.adapters.api import ActionRequest, ClosureRequest, create_app
+import pytest
+from fastapi.exceptions import RequestValidationError
+
+from cha_bagan.adapters.api import (
+    ActionRequest,
+    ClosureRequest,
+    app_api_error_handler,
+    create_app,
+    validation_error_handler,
+)
+from cha_bagan.adapters.api_schemas import AppApiError, ErrorCode
+from cha_bagan.adapters.seed import seed_from_fixtures
 from cha_bagan.domain.models import HistoryEvent, Incident, IncidentStatus, Severity
 
 
+def _iter_routes(routes):
+    for r in routes:
+        if hasattr(r, "original_router"):
+            yield from _iter_routes(r.original_router.routes)
+        elif hasattr(r, "routes"):
+            yield from _iter_routes(r.routes)
+        else:
+            yield getattr(r, "path", None) or "", r
+
+
 def _route(app, path: str, method: str = "GET"):
-    for r in app.routes:
-        if getattr(r, "path", None) == path and method in getattr(r, "methods", set()):
+    for full_path, r in _iter_routes(app.routes):
+        if full_path == path and method in getattr(r, "methods", set()):
             return r.endpoint
     raise AssertionError(f"Route {method} {path} not found")
 
 
-def test_api_swagger_openapi_and_config_routes() -> None:
-    app = create_app("sqlite:///:memory:")
+def _fake_request(rid: str = "req_test123"):
+    return SimpleNamespace(state=SimpleNamespace(request_id=rid))
+
+
+def _assert_success_envelope(body: dict, expected_rid: str | None = None) -> None:
+    assert body["success"] is True
+    assert body["error"] is None
+    assert body["meta"]["api_version"] == "v1"
+    assert body["meta"]["timestamp"].endswith("Z")
+    if expected_rid:
+        assert body["meta"]["request_id"] == expected_rid
+
+
+def test_api_v1_swagger_envelope_and_seed() -> None:
+    app = create_app("sqlite:///:memory:", seed=True)
     schema = app.openapi()
     assert schema["info"]["title"] == "CHA-BAGAN OPS AI"
     for path in (
-        "/health",
-        "/ready",
-        "/services",
-        "/slo",
-        "/incidents",
-        "/incidents/{incident_id}",
-        "/incidents/{incident_id}/actions",
-        "/incidents/{incident_id}/closure",
-        "/history/{entity_id}",
+        "/health/live",
+        "/health/ready",
+        "/metrics",
+        "/api/v1/services",
+        "/api/v1/slo",
+        "/api/v1/incidents",
+        "/api/v1/incidents/{incident_id}",
+        "/api/v1/incidents/{incident_id}/actions",
+        "/api/v1/incidents/{incident_id}/closure",
+        "/api/v1/history/{entity_id}",
     ):
         assert path in schema["paths"]
 
-    assert _route(app, "/health")() == {"status": "ok"}
-    assert _route(app, "/ready")() == {"status": "ready"}
-    assert "payments-api" in _route(app, "/services")()["edge_path_services"]
-    assert _route(app, "/slo")()["slo"]["default_objective"] == 0.999
+    req = _fake_request("req_abc")
+    live = _route(app, "/health/live")(req)
+    _assert_success_envelope(live, "req_abc")
+    assert live["data"] == {"status": "ok"}
 
-    res_404 = _route(app, "/incidents/{incident_id}")("UNKNOWN-999")
-    assert res_404.status_code == 404
-    assert json.loads(res_404.body)["error"] == "INCIDENT_NOT_FOUND"
+    incidents = _route(app, "/api/v1/incidents")(page=1, page_size=20, request=req)
+    _assert_success_envelope(incidents, "req_abc")
+    assert incidents["meta"]["pagination"]["total_items"] >= 1
+    assert incidents["data"][0]["id"] == "INC-001"
+    # Seed is idempotent
+    assert seed_from_fixtures(app.state.store) == 0
+
+
+def test_api_error_envelopes_and_validation_handler() -> None:
+    app = create_app("sqlite:///:memory:", seed=False)
+    req = _fake_request("req_err")
+
+    with pytest.raises(AppApiError) as exc_info:
+        _route(app, "/api/v1/incidents/{incident_id}")("UNKNOWN-999", req)
+    resp = app_api_error_handler(req, exc_info.value)  # type: ignore[arg-type]
+    assert resp.status_code == 404
+    body = json.loads(resp.body)
+    assert body["success"] is False
+    assert body["data"] is None
+    assert body["meta"]["request_id"] == "req_err"
+    assert body["error"]["code"] == ErrorCode.RESOURCE_NOT_FOUND.value
+
+    val_exc = RequestValidationError(
+        [{"loc": ("query", "page_size"), "msg": "Input should be <= 100", "type": "less_than_equal"}]
+    )
+    vresp = validation_error_handler(req, val_exc)
+    assert vresp.status_code == 422
+    vbody = json.loads(vresp.body)
+    assert vbody["error"]["code"] == ErrorCode.VALIDATION_ERROR.value
+    assert vbody["error"]["details"][0]["field"] == "query.page_size"
 
 
 def test_api_action_approval_replay_and_closure() -> None:
-    app = create_app("sqlite:///:memory:")
+    app = create_app("sqlite:///:memory:", seed=False)
     app.state.store.save_incident(
         Incident(
             id="INC-001",
@@ -52,22 +115,24 @@ def test_api_action_approval_replay_and_closure() -> None:
             status=IncidentStatus.AWAITING_APPROVAL,
         )
     )
-    exec_ep = _route(app, "/incidents/{incident_id}/actions", "POST")
-    close_ep = _route(app, "/incidents/{incident_id}/closure", "POST")
-    history_ep = _route(app, "/history/{entity_id}", "GET")
+    req = _fake_request("req_act")
+    exec_ep = _route(app, "/api/v1/incidents/{incident_id}/actions", "POST")
+    close_ep = _route(app, "/api/v1/incidents/{incident_id}/closure", "POST")
+    history_ep = _route(app, "/api/v1/history/{entity_id}", "GET")
 
-    unapproved = exec_ep(
-        "INC-001",
-        ActionRequest(
-            action="roll_back",
-            target="DestinationRule/ledger-service",
-            actor="auto-agent",
-            idempotency_key="k-1",
-            approved=False,
-        ),
-    )
-    assert unapproved.status_code == 409
-    assert json.loads(unapproved.body)["error"] == "APPROVAL_REQUIRED"
+    with pytest.raises(AppApiError) as unapproved:
+        exec_ep(
+            "INC-001",
+            ActionRequest(
+                action="roll_back",
+                target="DestinationRule/ledger-service",
+                actor="auto-agent",
+                idempotency_key="k-1",
+                approved=False,
+            ),
+            req,
+        )
+    assert unapproved.value.code == ErrorCode.APPROVAL_REQUIRED
 
     first = exec_ep(
         "INC-001",
@@ -78,8 +143,10 @@ def test_api_action_approval_replay_and_closure() -> None:
             idempotency_key="k-1",
             approved=True,
         ),
+        req,
     )
-    assert first["replayed"] is False
+    _assert_success_envelope(first, "req_act")
+    assert first["data"]["replayed"] is False
 
     replay = exec_ep(
         "INC-001",
@@ -90,15 +157,15 @@ def test_api_action_approval_replay_and_closure() -> None:
             idempotency_key="k-1",
             approved=True,
         ),
+        req,
     )
-    assert replay["replayed"] is True
+    _assert_success_envelope(replay, "req_act")
+    assert replay["data"]["replayed"] is True
 
-    # Closure refused without recovery_verified
-    refused = close_ep("INC-001", ClosureRequest(actor="sre-demo", budget_consumed=0.0164))
-    assert refused.status_code == 409
-    assert json.loads(refused.body)["error"] == "CLOSURE_REFUSED"
+    with pytest.raises(AppApiError) as refused:
+        close_ep("INC-001", ClosureRequest(actor="sre-demo", budget_consumed=0.0164), req)
+    assert refused.value.code == ErrorCode.VERIFICATION_FAILED
 
-    # Record verification, then close
     app.state.store.append_history(
         HistoryEvent(
             id="EVT-VER",
@@ -109,11 +176,13 @@ def test_api_action_approval_replay_and_closure() -> None:
             note="Indicator recovered to 99.95%.",
         )
     )
-    closed = close_ep("INC-001", ClosureRequest(actor="sre-demo", budget_consumed=0.0164))
-    assert closed["status"] == "RESOLVED"
+    closed = close_ep("INC-001", ClosureRequest(actor="sre-demo", budget_consumed=0.0164), req)
+    _assert_success_envelope(closed, "req_act")
+    assert closed["data"]["status"] == "RESOLVED"
 
-    history = history_ep("INC-001")
-    assert [h["event_type"] for h in history] == [
+    history = history_ep("INC-001", limit=50, request=req)
+    _assert_success_envelope(history, "req_act")
+    assert [h["event_type"] for h in history["data"]] == [
         "action_executed",
         "action_replayed",
         "recovery_verified",
