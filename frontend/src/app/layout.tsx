@@ -1,20 +1,36 @@
 import type { Metadata } from "next";
+import { Host_Grotesk, JetBrains_Mono } from "next/font/google";
+import { Providers } from "@/components/providers";
 import "./globals.css";
 
-const title = "One App | Next.js starter";
-const description = "A Next.js starter with the App Router, React, and Tailwind CSS. Learn how to run and edit it locally.";
+const hostGrotesk = Host_Grotesk({
+  variable: "--font-host-grotesk",
+  subsets: ["latin"],
+  weight: ["400", "500", "600", "700"],
+});
+
+const jetbrainsMono = JetBrains_Mono({
+  variable: "--font-jetbrains-mono",
+  subsets: ["latin"],
+  weight: ["400", "500", "600"],
+});
 
 export const metadata: Metadata = {
-  title,
-  description,
-  openGraph: { title, description, type: "website" },
-  other: { "page-type": "software", "site-kind": "software" },
+  title: "CHA-BAGAN OPS AI | Kolapata Pay SRE Console",
+  description:
+    "Autonomous incident investigation, deterministic guardrails, and human-authorized remediation console for Kolapata Pay.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    <html lang="en" data-type="software" className="h-full antialiased">
-      <body className="min-h-full flex flex-col">{children}</body>
+    <html
+      lang="en"
+      className={`${hostGrotesk.variable} ${jetbrainsMono.variable} dark h-full antialiased`}
+      suppressHydrationWarning
+    >
+      <body className="min-h-full font-sans">
+        <Providers>{children}</Providers>
+      </body>
     </html>
   );
 }

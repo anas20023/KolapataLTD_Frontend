@@ -1,0 +1,18 @@
+import { Suspense } from "react";
+import { AuthGuard } from "@/components/shell/auth-guard";
+import { ConsoleShell } from "@/components/shell/console-shell";
+import { LoadingState } from "@/components/ui/state-blocks";
+
+export default function ConsoleLayout({
+  children,
+}: {
+  children: React.ReactNode;
+}) {
+  return (
+    <ConsoleShell>
+      <Suspense fallback={<LoadingState label="Verifying operator session..." rows={4} />}>
+        <AuthGuard>{children}</AuthGuard>
+      </Suspense>
+    </ConsoleShell>
+  );
+}
