@@ -26,9 +26,12 @@ from cha_bagan.adapters.api_schemas import (
     utc_now_iso,
 )
 from cha_bagan.adapters.db import SqlAlchemyAuditStore, load_database_url
+from cha_bagan.adapters.reasoning import FaultReplayReasoningAdapter
 from cha_bagan.adapters.seed import seed_from_fixtures
 from cha_bagan.adapters.startup_checks import check_external_services
 from cha_bagan.adapters.telemetry_meta import trace_stage
+from cha_bagan.domain.agent_loop import run_bounded_agent
+from cha_bagan.domain.guardrails import AgentBudget
 from cha_bagan.domain.lifecycle import (
     ClosureRefusedError,
     InvalidTransitionError,
@@ -196,6 +199,23 @@ class ClosureDto(BaseModel):
     error_budget_consumed: float
 
 
+class KillSwitchRequest(BaseModel):
+    engaged: bool
+    actor: str = Field(..., examples=["sre-demo"])
+
+
+class AutonomyRequest(BaseModel):
+    level: AutonomyLevel
+    actor: str = Field(..., examples=["sre-demo"])
+
+
+class AgentRunRequest(BaseModel):
+    incident_id: str = Field(..., examples=["INC-001"])
+    adapter: str = Field(default="rules", pattern="^(rules|fault|llm)$")
+    known_evidence_ids: list[str] = Field(default_factory=lambda: ["MET-A4", "LOG-A1", "SPN-A3", "CFG-014"])
+    untrusted_texts: list[str] = Field(default_factory=list)
+
+
 def app_api_error_handler(request: Request, exc: AppApiError) -> JSONResponse:
     return _error_json(request, exc.status_code, exc.code, exc.message, exc.details)
 
@@ -255,6 +275,8 @@ def create_app(database_url: str | None = None, seed: bool = True) -> FastAPI:
         lifespan=lifespan,
     )
     app.state.store = store
+    app.state.autonomy = AutonomyLevel(os.getenv("DEFAULT_AUTONOMY_LEVEL", "L1"))
+    app.state.kill_switch_engaged = False
 
     app.add_exception_handler(AppApiError, app_api_error_handler)
     app.add_exception_handler(RequestValidationError, validation_error_handler)
@@ -789,8 +811,8 @@ def create_app(database_url: str | None = None, seed: bool = True) -> FastAPI:
             request,
             {
                 "instance_id": os.getenv("INSTANCE_ID", "api-1"),
-                "autonomy": os.getenv("DEFAULT_AUTONOMY_LEVEL", "L1"),
-                "kill_switch_engaged": False,
+                "autonomy": app.state.autonomy.value,
+                "kill_switch_engaged": app.state.kill_switch_engaged,
                 "worker_heartbeat_age_s": hb_age,
                 "queue_depth": store.pending_outbox_count(),
                 "collector_status": "healthy" if (otel_check is None or otel_check.connected) else "degraded",
@@ -843,6 +865,80 @@ def create_app(database_url: str | None = None, seed: bool = True) -> FastAPI:
                 yield format_sse_event(ev)
 
         return StreamingResponse(_gen(), media_type="text/event-stream")
+
+    @v1.post("/controls/kill-switch", tags=["Platform"], response_model=ApiResponse[dict[str, Any]], summary="Engage or release global kill switch")
+    def set_kill_switch(body: KillSwitchRequest, request: Request = None) -> dict[str, Any]:  # type: ignore[assignment]
+        app.state.kill_switch_engaged = body.engaged
+        if body.engaged:
+            app.state.autonomy = AutonomyLevel.L0
+        return _ok(
+            request,
+            {
+                "kill_switch_engaged": app.state.kill_switch_engaged,
+                "autonomy": app.state.autonomy.value,
+                "actor": body.actor,
+            },
+        )
+
+    @v1.post("/controls/autonomy", tags=["Platform"], response_model=ApiResponse[dict[str, Any]], summary="Set autonomy level L0-L3")
+    def set_autonomy(body: AutonomyRequest, request: Request = None) -> dict[str, Any]:  # type: ignore[assignment]
+        if app.state.kill_switch_engaged and body.level != AutonomyLevel.L0:
+            raise AppApiError(ErrorCode.POLICY_VIOLATION, "Cannot raise autonomy while kill switch is engaged.")
+        app.state.autonomy = body.level
+        return _ok(request, {"autonomy": app.state.autonomy.value, "actor": body.actor})
+
+    @v1.post("/agent/runs", tags=["Platform"], response_model=ApiResponse[dict[str, Any]], summary="Run bounded agent with guardrails and trajectory")
+    def start_agent_run(body: AgentRunRequest, request: Request = None) -> dict[str, Any]:  # type: ignore[assignment]
+        inc = store.get_incident(body.incident_id)
+        if inc is None:
+            raise AppApiError(ErrorCode.RESOURCE_NOT_FOUND, f"Unknown incident: {body.incident_id}")
+        if body.adapter == "fault":
+            raw_outputs = FaultReplayReasoningAdapter().raw_outputs()
+        else:
+            raw_outputs = [
+                json.dumps(
+                    {
+                        "incident_id": inc.id,
+                        "ladder_level": "roll_back",
+                        "action": "open_revert_pr",
+                        "target": "DestinationRule/ledger-service",
+                        "evidence": body.known_evidence_ids[:3],
+                    }
+                )
+            ]
+        with trace_stage("agent.run", {"incident_id": inc.id, "adapter": body.adapter}):
+            res = run_bounded_agent(
+                raw_outputs=raw_outputs,
+                untrusted_texts=body.untrusted_texts,
+                known_evidence_ids=set(body.known_evidence_ids),
+                autonomy_level=app.state.autonomy,
+                kill_switch_engaged=app.state.kill_switch_engaged,
+                budget=AgentBudget(),
+                executor=lambda act: f"executed:{act.get('action')}",
+                halt_on_proposal=(body.adapter != "fault"),
+            )
+        return _ok(
+            request,
+            {
+                "incident_id": inc.id,
+                "adapter": body.adapter,
+                "status": res.status,
+                "autonomy_level": res.autonomy_level.value,
+                "kill_switch_engaged": res.kill_switch_engaged,
+                "injection_flags": res.injection_flags,
+                "termination_reason": res.termination_reason,
+                "trajectory": [
+                    {
+                        "step": s.step_number,
+                        "tool": s.tool,
+                        "reasoning_summary": s.reasoning_summary,
+                        "result": s.result,
+                        "guardrails": [{"layer": g.layer, "passed": g.passed, "reason": g.reason} for g in s.guardrail_decisions],
+                    }
+                    for s in res.trajectory
+                ],
+            },
+        )
 
     app.include_router(v1)
     return app

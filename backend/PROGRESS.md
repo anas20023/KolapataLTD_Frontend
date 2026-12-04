@@ -16,6 +16,16 @@ All phases initially NOT STARTED.
 ## Session log
 Append date, changed paths, commands with exit codes, actual results and next phase. Do not mark PASS without a real run.
 
+### 2026-12-04 — P3: Bounded Agent, 5-Layer Guardrails & Scenarios I–R
+- **Changed / added paths**:
+  - `backend/src/cha_bagan/domain/guardrails.py` (input, tool, output, policy, budget guardrails)
+  - `backend/src/cha_bagan/domain/agent_loop.py` (`run_bounded_agent`, `TrajectoryStep`, `AgentRunResult`)
+  - `backend/src/cha_bagan/adapters/reasoning.py` (`DeterministicRulesReasoningAdapter`, `FaultReplayReasoningAdapter`, `LlmReasoningAdapter`)
+  - `backend/src/cha_bagan/adapters/api.py` (`/api/v1/controls/kill-switch`, `/api/v1/controls/autonomy`, `/api/v1/agent/runs`)
+  - `backend/tests/test_p3_agent_and_i_to_r.py` (Scenarios J, N, O, Q, R + kill switch + L2/L3)
+- **Commands & results**:
+  - `ruff check` + `pytest backend\tests -v` → exit 0 (`50 passed`)
+
 ### 2026-12-04 — P2 Slice 4: R13 Self-Observability & R17 Multi-Instance/Worker/Outbox
 - **Changed / added paths**:
   - `backend/src/cha_bagan/domain/observability.py` (`evaluate_three_alerts`, `evaluate_dead_man_switch`)
