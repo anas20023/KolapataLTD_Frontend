@@ -42,7 +42,16 @@ class SafetyDecision:
 
 
 def evaluate_safety_chain(ctx: SafetyContext) -> SafetyDecision:
-    """Evaluate safety gates in order: human_recency > emergency > self_heal > sync_window > idempotency > blast_radius > autonomy_level > approval."""
+    """Evaluate safety gates in order: kill_switch_l0 > human_recency > emergency > self_heal > sync_window > idempotency > blast_radius > autonomy_level > approval."""
+    if ctx.autonomy_level == AutonomyLevel.L0:
+        return SafetyDecision(
+            allowed=False,
+            requires_approval=False,
+            escalate=True,
+            blocking_guard="kill_switch_l0",
+            reason="Autonomy level L0 (observe-only / kill switch) refuses remediation actions.",
+        )
+
     if ctx.revision is not None:
         age = ctx.now_utc - ctx.revision.committed_at
         if age < timedelta(minutes=ctx.human_recency_minutes):

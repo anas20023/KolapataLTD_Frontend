@@ -61,3 +61,88 @@ export type Account = Prisma.AccountModel
  * 
  */
 export type Verification = Prisma.VerificationModel
+/**
+ * Model PlatformSettings
+ * 
+ */
+export type PlatformSettings = Prisma.PlatformSettingsModel
+/**
+ * Model AutonomousConfig
+ * 
+ */
+export type AutonomousConfig = Prisma.AutonomousConfigModel
+/**
+ * Model SimulationRun
+ * 
+ */
+export type SimulationRun = Prisma.SimulationRunModel
+/**
+ * Model Incident
+ * 
+ */
+export type Incident = Prisma.IncidentModel
+/**
+ * Model AgentRun
+ * 
+ */
+export type AgentRun = Prisma.AgentRunModel
+/**
+ * Model AgentStep
+ * 
+ */
+export type AgentStep = Prisma.AgentStepModel
+/**
+ * Model RemediationPlan
+ * 
+ */
+export type RemediationPlan = Prisma.RemediationPlanModel
+/**
+ * Model SagaStep
+ * 
+ */
+export type SagaStep = Prisma.SagaStepModel
+/**
+ * Model OperatorCorrection
+ * 
+ */
+export type OperatorCorrection = Prisma.OperatorCorrectionModel
+/**
+ * Model VerificationResult
+ * 
+ */
+export type VerificationResult = Prisma.VerificationResultModel
+/**
+ * Model HistoryEvent
+ * 
+ */
+export type HistoryEvent = Prisma.HistoryEventModel
+/**
+ * Model IdempotencyKey
+ * 
+ */
+export type IdempotencyKey = Prisma.IdempotencyKeyModel
+/**
+ * Model Observation
+ * 
+ */
+export type Observation = Prisma.ObservationModel
+/**
+ * Model ConfigRevision
+ * 
+ */
+export type ConfigRevision = Prisma.ConfigRevisionModel
+/**
+ * Model OutboxEvent
+ * 
+ */
+export type OutboxEvent = Prisma.OutboxEventModel
+/**
+ * Model WorkerHeartbeat
+ * 
+ */
+export type WorkerHeartbeat = Prisma.WorkerHeartbeatModel
+/**
+ * Model SloConfig
+ * 
+ */
+export type SloConfig = Prisma.SloConfigModel

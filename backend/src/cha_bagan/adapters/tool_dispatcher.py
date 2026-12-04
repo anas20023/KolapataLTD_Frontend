@@ -308,7 +308,12 @@ class ToolDispatcher:
             }
         elif tool_name == "get_controller_state":
             sim = self.store.get_simulation_run(self.run_id) if self.run_id else None
-            res = sim["controller_state"] if sim else {"controllers": [], "self_heal_active": False, "in_sync_window": False}
+            raw_cs = (sim or {}).get("controller_state") or {}
+            res = {
+                "controllers": raw_cs.get("controllers", []),
+                "self_heal_active": bool(raw_cs.get("self_heal_active", False)),
+                "in_sync_window": bool(raw_cs.get("in_sync_window", False)),
+            }
         elif tool_name == "get_slo_status":
             inc = self.store.get_incident(self.incident_id)
             if inc is None:

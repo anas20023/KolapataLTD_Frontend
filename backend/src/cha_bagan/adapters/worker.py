@@ -48,5 +48,11 @@ class OutboxWorker:
 
 
 if __name__ == "__main__":
+    from cha_bagan.adapters.autonomous import AutonomousOrchestrator
+
     db_store = SqlAlchemyAuditStore(load_database_url(), create_schema=False)
-    OutboxWorker(db_store).run_forever()
+    orchestrator = AutonomousOrchestrator(db_store)
+    logger.info("Starting autonomous standalone worker loop")
+    while True:
+        orchestrator.run_once(emit_baseline=True, force_inject=False)
+        time.sleep(2.0)

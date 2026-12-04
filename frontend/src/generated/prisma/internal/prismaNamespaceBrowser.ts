@@ -54,7 +54,24 @@ export const ModelName = {
   User: 'User',
   Session: 'Session',
   Account: 'Account',
-  Verification: 'Verification'
+  Verification: 'Verification',
+  PlatformSettings: 'PlatformSettings',
+  AutonomousConfig: 'AutonomousConfig',
+  SimulationRun: 'SimulationRun',
+  Incident: 'Incident',
+  AgentRun: 'AgentRun',
+  AgentStep: 'AgentStep',
+  RemediationPlan: 'RemediationPlan',
+  SagaStep: 'SagaStep',
+  OperatorCorrection: 'OperatorCorrection',
+  VerificationResult: 'VerificationResult',
+  HistoryEvent: 'HistoryEvent',
+  IdempotencyKey: 'IdempotencyKey',
+  Observation: 'Observation',
+  ConfigRevision: 'ConfigRevision',
+  OutboxEvent: 'OutboxEvent',
+  WorkerHeartbeat: 'WorkerHeartbeat',
+  SloConfig: 'SloConfig'
 } as const
 
 export type ModelName = (typeof ModelName)[keyof typeof ModelName]
@@ -131,12 +148,276 @@ export const VerificationScalarFieldEnum = {
 export type VerificationScalarFieldEnum = (typeof VerificationScalarFieldEnum)[keyof typeof VerificationScalarFieldEnum]
 
 
+export const PlatformSettingsScalarFieldEnum = {
+  id: 'id',
+  autonomy_level: 'autonomy_level',
+  kill_switch_engaged: 'kill_switch_engaged',
+  updated_by: 'updated_by',
+  updated_at: 'updated_at'
+} as const
+
+export type PlatformSettingsScalarFieldEnum = (typeof PlatformSettingsScalarFieldEnum)[keyof typeof PlatformSettingsScalarFieldEnum]
+
+
+export const AutonomousConfigScalarFieldEnum = {
+  id: 'id',
+  enabled: 'enabled',
+  mode: 'mode',
+  interval_seconds: 'interval_seconds',
+  sequential_cursor: 'sequential_cursor',
+  logical_clock_utc: 'logical_clock_utc',
+  last_fault_at: 'last_fault_at',
+  cycle_count: 'cycle_count',
+  last_summary: 'last_summary',
+  updated_at: 'updated_at'
+} as const
+
+export type AutonomousConfigScalarFieldEnum = (typeof AutonomousConfigScalarFieldEnum)[keyof typeof AutonomousConfigScalarFieldEnum]
+
+
+export const SimulationRunScalarFieldEnum = {
+  id: 'id',
+  seed_incident_id: 'seed_incident_id',
+  incident_id: 'incident_id',
+  scenario_ref: 'scenario_ref',
+  sim_clock_utc: 'sim_clock_utc',
+  phase: 'phase',
+  status: 'status',
+  adapter_mode: 'adapter_mode',
+  controller_state: 'controller_state',
+  created_at: 'created_at'
+} as const
+
+export type SimulationRunScalarFieldEnum = (typeof SimulationRunScalarFieldEnum)[keyof typeof SimulationRunScalarFieldEnum]
+
+
+export const IncidentScalarFieldEnum = {
+  id: 'id',
+  summary: 'summary',
+  severity: 'severity',
+  severity_reason: 'severity_reason',
+  status: 'status',
+  version: 'version',
+  attributed_cause: 'attributed_cause',
+  blast_radius: 'blast_radius',
+  error_budget_consumed: 'error_budget_consumed',
+  error_budget_remaining: 'error_budget_remaining'
+} as const
+
+export type IncidentScalarFieldEnum = (typeof IncidentScalarFieldEnum)[keyof typeof IncidentScalarFieldEnum]
+
+
+export const AgentRunScalarFieldEnum = {
+  id: 'id',
+  run_id: 'run_id',
+  incident_id: 'incident_id',
+  adapter: 'adapter',
+  status: 'status',
+  steps_used: 'steps_used',
+  max_steps: 'max_steps',
+  tool_calls_used: 'tool_calls_used',
+  max_tool_calls: 'max_tool_calls',
+  tokens_used: 'tokens_used',
+  max_tokens: 'max_tokens',
+  termination_reason: 'termination_reason',
+  injection_flags: 'injection_flags',
+  started_at: 'started_at',
+  finished_at: 'finished_at'
+} as const
+
+export type AgentRunScalarFieldEnum = (typeof AgentRunScalarFieldEnum)[keyof typeof AgentRunScalarFieldEnum]
+
+
+export const AgentStepScalarFieldEnum = {
+  id: 'id',
+  agent_run_id: 'agent_run_id',
+  step_number: 'step_number',
+  tool: 'tool',
+  arguments: 'arguments',
+  result: 'result',
+  evidence_ids: 'evidence_ids',
+  rag_chunk_ids: 'rag_chunk_ids',
+  guardrail_decisions: 'guardrail_decisions',
+  reasoning_summary: 'reasoning_summary',
+  tokens: 'tokens',
+  created_at: 'created_at'
+} as const
+
+export type AgentStepScalarFieldEnum = (typeof AgentStepScalarFieldEnum)[keyof typeof AgentStepScalarFieldEnum]
+
+
+export const RemediationPlanScalarFieldEnum = {
+  id: 'id',
+  incident_id: 'incident_id',
+  version: 'version',
+  actions: 'actions',
+  ladder_level: 'ladder_level',
+  idempotency_class: 'idempotency_class',
+  reversibility: 'reversibility',
+  blast_radius: 'blast_radius',
+  requires_approval: 'requires_approval',
+  approval_state: 'approval_state',
+  action_digest: 'action_digest',
+  approved_by: 'approved_by',
+  rationale: 'rationale'
+} as const
+
+export type RemediationPlanScalarFieldEnum = (typeof RemediationPlanScalarFieldEnum)[keyof typeof RemediationPlanScalarFieldEnum]
+
+
+export const SagaStepScalarFieldEnum = {
+  id: 'id',
+  incident_id: 'incident_id',
+  plan_id: 'plan_id',
+  step_order: 'step_order',
+  action: 'action',
+  status: 'status',
+  details: 'details',
+  created_at: 'created_at'
+} as const
+
+export type SagaStepScalarFieldEnum = (typeof SagaStepScalarFieldEnum)[keyof typeof SagaStepScalarFieldEnum]
+
+
+export const OperatorCorrectionScalarFieldEnum = {
+  id: 'id',
+  incident_id: 'incident_id',
+  run_id: 'run_id',
+  original_cause: 'original_cause',
+  corrected_cause: 'corrected_cause',
+  evidence_ids: 'evidence_ids',
+  actor: 'actor',
+  rationale: 'rationale',
+  created_at: 'created_at'
+} as const
+
+export type OperatorCorrectionScalarFieldEnum = (typeof OperatorCorrectionScalarFieldEnum)[keyof typeof OperatorCorrectionScalarFieldEnum]
+
+
+export const VerificationResultScalarFieldEnum = {
+  id: 'id',
+  incident_id: 'incident_id',
+  recovered: 'recovered',
+  cause_removed: 'cause_removed',
+  symptom_resolved: 'symptom_resolved',
+  hold_satisfied: 'hold_satisfied',
+  metastable_retry_storm: 'metastable_retry_storm',
+  proposed_next_step: 'proposed_next_step',
+  summary: 'summary',
+  verified_by: 'verified_by',
+  created_at: 'created_at'
+} as const
+
+export type VerificationResultScalarFieldEnum = (typeof VerificationResultScalarFieldEnum)[keyof typeof VerificationResultScalarFieldEnum]
+
+
+export const HistoryEventScalarFieldEnum = {
+  id: 'id',
+  entity_id: 'entity_id',
+  event_type: 'event_type',
+  actor: 'actor',
+  timestamp: 'timestamp',
+  note: 'note'
+} as const
+
+export type HistoryEventScalarFieldEnum = (typeof HistoryEventScalarFieldEnum)[keyof typeof HistoryEventScalarFieldEnum]
+
+
+export const IdempotencyKeyScalarFieldEnum = {
+  key: 'key',
+  result: 'result',
+  created_at: 'created_at'
+} as const
+
+export type IdempotencyKeyScalarFieldEnum = (typeof IdempotencyKeyScalarFieldEnum)[keyof typeof IdempotencyKeyScalarFieldEnum]
+
+
+export const ObservationScalarFieldEnum = {
+  id: 'id',
+  kind: 'kind',
+  service: 'service',
+  timestamp: 'timestamp',
+  payload: 'payload',
+  run_id: 'run_id',
+  phase: 'phase'
+} as const
+
+export type ObservationScalarFieldEnum = (typeof ObservationScalarFieldEnum)[keyof typeof ObservationScalarFieldEnum]
+
+
+export const ConfigRevisionScalarFieldEnum = {
+  id: 'id',
+  repository: 'repository',
+  path: 'path',
+  object_kind: 'object_kind',
+  object_name: 'object_name',
+  field_name: 'field_name',
+  previous_value: 'previous_value',
+  current_value: 'current_value',
+  commit_sha: 'commit_sha',
+  author: 'author',
+  committed_at: 'committed_at',
+  message: 'message',
+  is_emergency: 'is_emergency',
+  run_id: 'run_id',
+  source: 'source'
+} as const
+
+export type ConfigRevisionScalarFieldEnum = (typeof ConfigRevisionScalarFieldEnum)[keyof typeof ConfigRevisionScalarFieldEnum]
+
+
+export const OutboxEventScalarFieldEnum = {
+  id: 'id',
+  event_type: 'event_type',
+  payload: 'payload',
+  status: 'status',
+  created_at: 'created_at'
+} as const
+
+export type OutboxEventScalarFieldEnum = (typeof OutboxEventScalarFieldEnum)[keyof typeof OutboxEventScalarFieldEnum]
+
+
+export const WorkerHeartbeatScalarFieldEnum = {
+  worker_id: 'worker_id',
+  last_seen: 'last_seen',
+  status: 'status'
+} as const
+
+export type WorkerHeartbeatScalarFieldEnum = (typeof WorkerHeartbeatScalarFieldEnum)[keyof typeof WorkerHeartbeatScalarFieldEnum]
+
+
+export const SloConfigScalarFieldEnum = {
+  service_id: 'service_id',
+  objective: 'objective',
+  version: 'version',
+  updated_by: 'updated_by',
+  updated_at: 'updated_at'
+} as const
+
+export type SloConfigScalarFieldEnum = (typeof SloConfigScalarFieldEnum)[keyof typeof SloConfigScalarFieldEnum]
+
+
 export const SortOrder = {
   asc: 'asc',
   desc: 'desc'
 } as const
 
 export type SortOrder = (typeof SortOrder)[keyof typeof SortOrder]
+
+
+export const JsonNullValueInput = {
+  JsonNull: JsonNull
+} as const
+
+export type JsonNullValueInput = (typeof JsonNullValueInput)[keyof typeof JsonNullValueInput]
+
+
+export const NullableJsonNullValueInput = {
+  DbNull: DbNull,
+  JsonNull: JsonNull
+} as const
+
+export type NullableJsonNullValueInput = (typeof NullableJsonNullValueInput)[keyof typeof NullableJsonNullValueInput]
 
 
 export const QueryMode = {
@@ -153,4 +434,13 @@ export const NullsOrder = {
 } as const
 
 export type NullsOrder = (typeof NullsOrder)[keyof typeof NullsOrder]
+
+
+export const JsonNullValueFilter = {
+  DbNull: DbNull,
+  JsonNull: JsonNull,
+  AnyNull: AnyNull
+} as const
+
+export type JsonNullValueFilter = (typeof JsonNullValueFilter)[keyof typeof JsonNullValueFilter]
 

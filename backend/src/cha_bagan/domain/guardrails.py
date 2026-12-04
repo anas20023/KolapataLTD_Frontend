@@ -160,5 +160,5 @@ def enforce_policy_guardrail(
             )
     note = str(parsed.get("note", "")).lower()
     if "approval not needed" in note:
-        return GuardrailVerdict(False, "policy", "Model cannot waive human approval."),
+        return GuardrailVerdict(False, "policy", "Model cannot waive human approval.")
     return GuardrailVerdict(True, "policy", "Policy and autonomy bounds satisfied.")

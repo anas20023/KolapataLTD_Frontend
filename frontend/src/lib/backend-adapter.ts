@@ -4,6 +4,8 @@ import type {
   AgentRunDto,
   AlertDto,
   ApprovalDto,
+  AutonomousFeedItemDto,
+  AutonomousStatusDto,
   HistoryEventDto,
   IncidentDetailDto,
   IncidentSummaryDto,
@@ -180,4 +182,20 @@ export async function fetchScenarios(
   signal?: AbortSignal
 ): Promise<PaginatedResponse<ScenarioDto>> {
   return fetchPaginatedList<ScenarioDto>("/api/v1/scenarios", signal);
+}
+
+export async function fetchAutonomousStatus(
+  signal?: AbortSignal
+): Promise<AutonomousStatusDto> {
+  return apiFetch<AutonomousStatusDto>("/api/v1/autonomous/status", { signal });
+}
+
+export async function fetchAutonomousFeed(
+  limit = 15,
+  signal?: AbortSignal
+): Promise<PaginatedResponse<AutonomousFeedItemDto>> {
+  return fetchPaginatedList<AutonomousFeedItemDto>(
+    `/api/v1/autonomous/feed?limit=${limit}`,
+    signal
+  );
 }

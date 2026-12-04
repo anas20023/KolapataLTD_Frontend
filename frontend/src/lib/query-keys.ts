@@ -21,6 +21,8 @@ export const queryKeys = {
   agentRunDetail: (id: string) => ["agent", "runs", "detail", id] as const,
   platformStatus: ["platform", "status"] as const,
   platformMetrics: ["platform", "metrics"] as const,
+  autonomousStatus: ["autonomous", "status"] as const,
+  autonomousFeed: ["autonomous", "feed"] as const,
   alerts: ["alerts"] as const,
   scenarios: ["scenarios"] as const,
 };

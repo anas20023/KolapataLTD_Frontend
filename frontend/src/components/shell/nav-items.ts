@@ -8,6 +8,7 @@ import {
   GitCommitHorizontal,
   LayoutDashboard,
   Network,
+  PlayCircle,
   ScrollText,
   Server,
   Settings,
@@ -23,6 +24,7 @@ export interface NavItem {
 
 export const CONSOLE_NAV_ITEMS: NavItem[] = [
   { href: "/", label: "Overview", icon: LayoutDashboard, section: "operations" },
+  { href: "/autonomous", label: "Autonomous 1/m", icon: PlayCircle, section: "operations" },
   { href: "/incidents", label: "Incidents", icon: ShieldAlert, section: "operations" },
   { href: "/services", label: "Services & SLO", icon: Activity, section: "operations" },
   { href: "/topology", label: "Topology", icon: Network, section: "operations" },
