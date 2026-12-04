@@ -16,6 +16,14 @@ All phases initially NOT STARTED.
 ## Session log
 Append date, changed paths, commands with exit codes, actual results and next phase. Do not mark PASS without a real run.
 
+### 2026-12-04 — P2 Slice 2: R9 Correlation & R10 4-Source Attribution
+- **Changed / added paths**:
+  - `backend/src/cha_bagan/domain/correlate.py` (`QueryBudget`, `correlate_evidence`)
+  - `backend/src/cha_bagan/domain/change_attribution.py` (`normalize_change_event`, `attribute_by_mechanism`)
+  - `backend/tests/test_r9_r10.py` (tested against `advanced/scenario-{I,K,L,P}.json` and `variants/{http2,authorship-ambiguity}.json`)
+- **Commands & results**:
+  - `ruff check` + `pytest backend\tests -v` → exit 0 (`39 passed in 4.63s`)
+
 ### 2026-12-04 — P2 Slice 1: R7 OTel Ingest & R8 72h SLO Evaluator
 - **Changed / added paths**:
   - `backend/src/cha_bagan/domain/telemetry_ingest.py` (`normalize_semconv_attributes`, `ingest_otlp_payload`)
