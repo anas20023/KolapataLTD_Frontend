@@ -52,3 +52,17 @@ Append date, changed paths, commands with exit codes, actual results and next ph
   - `npm run lint` → exit 0
   - `npm run build` → exit 0 (17/17 routes built; `/login`, `/register` static; `/api/auth/[...all]` dynamic; console routes partial-prerendered with `AuthGuard`)
 - **Note**: Live PostgreSQL `prisma db push` / runtime sign-up & login verification requires a running PostgreSQL instance and `DATABASE_URL` + `BETTER_AUTH_SECRET` in `.env`.
+
+### 2026-12-04 — Fix Prisma `P1017` ConnectionClosed, Schema Push, `devrules.md` & `changelog.md`
+- **Changed / added paths**:
+  - `frontend/prisma.config.ts` (added `import "dotenv/config"` so Prisma 7 CLI reads `DATABASE_URL` from `.env`)
+  - `frontend/src/lib/prisma.ts` (configured `pg.Pool` for pooled PostgreSQL with `max: 5`, `idleTimeoutMillis: 5000`, `connectionTimeoutMillis: 10000`, `keepAlive: true`, `allowExitOnIdle: true`, pool `error` listener, and `prismaUrl` cache check on `.env` reload)
+  - `frontend/devrules.md`, `frontend/changelog.md`
+- **Commands & results**:
+  - `npx prisma db push` → exit 0 (synced `user`, `session`, `account`, `verification` tables to `pooled.db.prisma.io:5432`)
+  - `npx prisma generate` → exit 0 (`src/generated/prisma`)
+  - `npx next typegen` → exit 0
+  - `npx tsc --noEmit` → exit 0
+  - `npm run lint` → exit 0
+  - `npm run build` → exit 0 (17/17 routes built)
+- **Next phase**: `02-api-state` (remember to update `PROGRESS.md` and `changelog.md` after every modification)
