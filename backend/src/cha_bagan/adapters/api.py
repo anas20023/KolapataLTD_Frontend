@@ -232,6 +232,19 @@ class ScenarioRunRequest(BaseModel):
     auto_investigate: bool = Field(default=True)
 
 
+class SloPatchRequest(BaseModel):
+    objective: float = Field(gt=0.5, lt=1.0)
+    expected_version: int | None = Field(default=None, ge=0)
+    actor: str = Field(default="sre-operator")
+
+
+class RunFaultRequest(BaseModel):
+    fault_type: str = Field(min_length=1, max_length=64)
+    enabled: bool = Field(default=True)
+    details: dict[str, Any] = Field(default_factory=dict)
+    actor: str = Field(default="sre-operator")
+
+
 def app_api_error_handler(request: Request, exc: AppApiError) -> JSONResponse:
     return _error_json(request, exc.status_code, exc.code, exc.message, exc.details)
 
@@ -326,6 +339,7 @@ def _incident_detail_dto(
         plan = data["plan"]
         agent_run_id = data["agent_run_id"]
         saga_steps = data["saga_steps"]
+        verification = data.get("verification")
     else:
         settings = store.get_platform_settings()
         version = 1
@@ -334,6 +348,7 @@ def _incident_detail_dto(
         plan = None
         agent_run_id = None
         saga_steps = []
+        verification = None
     summary_dto = _incident_summary_dto(inc, version=version, has_sim=has_sim)
 
     expose_attr = inc.status not in {IncidentStatus.DETECTED, IncidentStatus.ATTRIBUTING}
@@ -417,7 +432,7 @@ def _incident_detail_dto(
             }
             for s in saga_steps
         ],
-        "verification": None,
+        "verification": verification,
         "agent_run_id": agent_run_id,
         "permitted_commands": ["attribute", "plan", "approve", "execute", "verify", "close"],
         "attributed_cause": inc.attributed_cause if expose_attr else None,
@@ -543,25 +558,35 @@ def create_app(
         cfg = _load_slo_yaml().get("slo", {})
         edge_set = set(cfg.get("edge_path_services", []))
         all_svcs = list(cfg.get("edge_path_services", [])) + list(cfg.get("off_path_services", []))
-        items = [
-            {
-                "id": s,
-                "name": s,
-                "owner": f"team-{s.split('-')[0]}",
-                "tier": "edge" if s == cfg.get("edge_service") else ("core" if s in edge_set else "off-edge"),
-                "edge_member": s in edge_set,
-                "replicas_ready": 8,
-                "replicas_desired": 8,
-                "request_rate_rps": 100.0 if s in edge_set else 15.0,
-                "user_visible_error_rate": 0.001,
-                "internal_error_rate": 0.001,
-                "burn_1h": 1.0,
-                "burn_6h": 0.8,
-                "excluded_count": 0,
-                "readiness": "ready",
-            }
-            for s in all_svcs
-        ]
+        slo_configs = store.get_slo_configs()
+        obs_by_svc = store.get_latest_metric_summary_by_service()
+        default_obj = float(cfg.get("default_objective", 0.999))
+        items = []
+        for s in all_svcs:
+            obs = obs_by_svc.get(s)
+            obj = float(slo_configs.get(s, {}).get("objective", default_obj))
+            err_budget = max(1e-6, 1.0 - obj)
+            err = obs["error_rate"] if obs else 0.001
+            burn_1h = round(err / err_budget, 2)
+            excluded = (obs["excluded_canary"] + obs["excluded_rl"] + obs["excluded_retries"]) if obs else 0
+            items.append(
+                {
+                    "id": s,
+                    "name": s,
+                    "owner": f"team-{s.split('-')[0]}",
+                    "tier": "edge" if s == cfg.get("edge_service") else ("core" if s in edge_set else "off-edge"),
+                    "edge_member": s in edge_set,
+                    "replicas_ready": 8,
+                    "replicas_desired": 8,
+                    "request_rate_rps": obs["rps"] if obs else (100.0 if s in edge_set else 15.0),
+                    "user_visible_error_rate": round(err, 5),
+                    "internal_error_rate": round(err, 5),
+                    "burn_1h": burn_1h,
+                    "burn_6h": round(burn_1h * 0.8, 2),
+                    "excluded_count": excluded,
+                    "readiness": "degraded" if burn_1h >= 14.4 else "ready",
+                }
+            )
         pag = PaginationMeta(page=1, page_size=len(items) or 1, total_items=len(items), total_pages=1, has_next=False, has_previous=False)
         return _ok(request, items, pagination=pag)
 
@@ -569,33 +594,87 @@ def create_app(
     def get_slo(request: Request = None) -> dict[str, Any]:  # type: ignore[assignment]
         cfg = _load_slo_yaml()
         slo_cfg = cfg.get("slo", {})
-        objective = float(slo_cfg.get("default_objective", 0.999))
+        default_obj = float(slo_cfg.get("default_objective", 0.999))
         svcs = list(slo_cfg.get("edge_path_services", []))
-        items = [
-            {
-                "service_id": s,
-                "objective": objective,
-                "remaining_budget_pct": 85.8,
-                "raw_sli": 0.999,
-                "corrected_sli": 0.999,
-                "numerator_good": 29970,
-                "denominator_total": 30000,
-                "exclusions": [
-                    {"kind": "canary", "count": 0, "counterfactual_sli": 0.999},
-                    {"kind": "mesh_rejected", "count": 0, "counterfactual_sli": 0.999},
-                    {"kind": "retries", "count": 0, "counterfactual_sli": 0.999},
-                ],
-                "windows": [
-                    {"window": "1h/5m", "burn_rate": 1.0, "threshold": 14.4, "sufficient_data": True},
-                    {"window": "6h/30m", "burn_rate": 0.8, "threshold": 6.0, "sufficient_data": True},
-                    {"window": "24h/2h", "burn_rate": 0.5, "threshold": 3.0, "sufficient_data": True},
-                    {"window": "3d/6h", "burn_rate": 0.3, "threshold": 1.0, "sufficient_data": True},
-                ],
-            }
-            for s in svcs
-        ]
+        slo_configs = store.get_slo_configs()
+        obs_by_svc = store.get_latest_metric_summary_by_service()
+        items = []
+        for s in svcs:
+            conf = slo_configs.get(s, {})
+            objective = float(conf.get("objective", default_obj))
+            version = int(conf.get("version", 1))
+            obs = obs_by_svc.get(s)
+            total = obs["total"] if obs else 30000
+            good = obs["good"] if obs else round(total * objective)
+            raw_sli = round(good / total, 5)
+            err_budget = max(1e-6, 1.0 - objective)
+            burn_1h = round((1.0 - raw_sli) / err_budget, 2)
+            rem_pct = round(max(0.0, min(100.0, (1.0 - ((1.0 - raw_sli) / err_budget) * 0.1) * 100.0)), 2)
+            ex_canary = obs["excluded_canary"] if obs else 0
+            ex_rl = obs["excluded_rl"] if obs else 0
+            ex_retries = obs["excluded_retries"] if obs else 0
+            items.append(
+                {
+                    "service_id": s,
+                    "objective": objective,
+                    "version": version,
+                    "remaining_budget_pct": rem_pct,
+                    "raw_sli": raw_sli,
+                    "corrected_sli": raw_sli,
+                    "numerator_good": good,
+                    "denominator_total": total,
+                    "exclusions": [
+                        {"kind": "canary", "count": ex_canary, "counterfactual_sli": raw_sli},
+                        {"kind": "mesh_rejected", "count": ex_rl, "counterfactual_sli": raw_sli},
+                        {"kind": "retries", "count": ex_retries, "counterfactual_sli": raw_sli},
+                    ],
+                    "windows": [
+                        {"window": "1h/5m", "burn_rate": burn_1h, "threshold": 14.4, "sufficient_data": True},
+                        {"window": "6h/30m", "burn_rate": round(burn_1h * 0.8, 2), "threshold": 6.0, "sufficient_data": True},
+                        {"window": "24h/2h", "burn_rate": round(burn_1h * 0.5, 2), "threshold": 3.0, "sufficient_data": True},
+                        {"window": "3d/6h", "burn_rate": round(burn_1h * 0.3, 2), "threshold": 1.0, "sufficient_data": True},
+                    ],
+                }
+            )
         pag = PaginationMeta(page=1, page_size=len(items) or 1, total_items=len(items), total_pages=1, has_next=False, has_previous=False)
         return _ok(request, items, pagination=pag)
+
+    @v1.patch(
+        "/slo/{service_id}",
+        tags=["Configuration"],
+        response_model=ApiResponse[dict[str, Any]],
+        responses={404: {"model": ApiErrorResponse}, 409: {"model": ApiErrorResponse}},
+        summary="Update SLO objective and config version",
+    )
+    def patch_slo(
+        service_id: str,
+        body: SloPatchRequest,
+        request: Request = None,  # type: ignore[assignment]
+    ) -> dict[str, Any]:
+        slo_cfg = _load_slo_yaml().get("slo", {})
+        known = set(slo_cfg.get("edge_path_services", [])) | set(slo_cfg.get("off_path_services", []))
+        if service_id not in known:
+            raise AppApiError(ErrorCode.RESOURCE_NOT_FOUND, f"Unknown service: {service_id}", [{"service_id": service_id}])
+        try:
+            updated = store.upsert_slo_config(
+                service_id,
+                objective=body.objective,
+                expected_version=body.expected_version,
+                actor=body.actor,
+            )
+        except ValueError as exc:
+            raise AppApiError(ErrorCode.INVALID_STATE_TRANSITION, str(exc), [{"service_id": service_id}]) from exc
+        store.append_history(
+            HistoryEvent(
+                f"EVT-{uuid.uuid4().hex[:8]}",
+                service_id,
+                "slo_config_updated",
+                body.actor,
+                datetime.now(UTC),
+                f"Updated SLO objective for {service_id} to {body.objective} (v{updated['version']}).",
+            )
+        )
+        return _ok(request, updated)
 
     @v1.get("/topology", tags=["Configuration"], response_model=ApiResponse[dict[str, Any]], summary="Get service topology graph")
     def get_topology(request: Request = None) -> dict[str, Any]:  # type: ignore[assignment]
@@ -1131,6 +1210,21 @@ def create_app(
             transition_incident(inc, next_status)
             store.save_incident(inc)
             store.append_history(HistoryEvent(f"EVT-{uuid.uuid4().hex[:8]}", inc.id, "incident_escalated" if should_escalate else "action_refused", body.actor, now, rec.summary))
+        store.save_verification_result(
+            {
+                "id": f"VER-{uuid.uuid4().hex[:8]}",
+                "incident_id": inc.id,
+                "recovered": recovered,
+                "cause_removed": rec.cause_removed,
+                "symptom_resolved": rec.symptom_resolved,
+                "hold_satisfied": rec.hold_satisfied,
+                "metastable_retry_storm": rec.metastable_retry_storm,
+                "proposed_next_step": rec.proposed_next_step,
+                "summary": rec.summary,
+                "verified_by": body.actor,
+                "created_at": now,
+            }
+        )
         return _ok(
             request,
             {
@@ -1486,6 +1580,51 @@ def create_app(
                 "agent_run": agent_res,
             },
         )
+
+    @v1.get(
+        "/runs/{run_id}",
+        tags=["Scenarios"],
+        response_model=ApiResponse[dict[str, Any]],
+        responses={404: {"model": ApiErrorResponse}},
+        summary="Get simulation run state",
+    )
+    def get_simulation_run(run_id: str, request: Request = None) -> dict[str, Any]:  # type: ignore[assignment]
+        sim = store.get_simulation_run(run_id)
+        if sim is None:
+            raise AppApiError(ErrorCode.RESOURCE_NOT_FOUND, f"Unknown simulation run: {run_id}", [{"run_id": run_id}])
+        return _ok(request, {**sim, "sim_clock_utc": sim["sim_clock_utc"].strftime("%Y-%m-%dT%H:%M:%SZ")})
+
+    @v1.post(
+        "/runs/{run_id}/faults",
+        tags=["Scenarios"],
+        response_model=ApiResponse[dict[str, Any]],
+        responses={404: {"model": ApiErrorResponse}},
+        summary="Inject or toggle a fault in a simulation run",
+    )
+    def inject_run_fault(
+        run_id: str,
+        body: RunFaultRequest,
+        request: Request = None,  # type: ignore[assignment]
+    ) -> dict[str, Any]:
+        updated = store.update_simulation_faults(
+            run_id,
+            fault_type=body.fault_type,
+            enabled=body.enabled,
+            details=body.details,
+        )
+        if updated is None:
+            raise AppApiError(ErrorCode.RESOURCE_NOT_FOUND, f"Unknown simulation run: {run_id}", [{"run_id": run_id}])
+        store.append_history(
+            HistoryEvent(
+                f"EVT-{uuid.uuid4().hex[:8]}",
+                updated["incident_id"],
+                "simulation_fault_injected",
+                body.actor,
+                datetime.now(UTC),
+                f"Simulation fault {body.fault_type}={'enabled' if body.enabled else 'disabled'} on {run_id}.",
+            )
+        )
+        return _ok(request, {**updated, "sim_clock_utc": updated["sim_clock_utc"].strftime("%Y-%m-%dT%H:%M:%SZ")})
 
     app.include_router(v1)
     return app

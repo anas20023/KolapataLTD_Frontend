@@ -16,6 +16,19 @@ All phases initially NOT STARTED.
 ## Session log
 Append date, changed paths, commands with exit codes, actual results and next phase. Do not mark PASS without a real run.
 
+### 2026-12-05 — Contract Parity (`runs/{id}`, `runs/{id}/faults`, `slo/{id}`), Dynamic SLO/Verification Persistence & OpenAPI Freeze
+- **Changed / added paths**:
+  - `backend/alembic/versions/0004_slo_configs_and_verification.py` (`0004_slo_verification`)
+  - `backend/src/cha_bagan/adapters/db.py` (`SloConfigRow`, `VerificationResultRow`, `get_slo_configs`, `upsert_slo_config`, `get_latest_metric_summary_by_service`, `save_verification_result`, `update_simulation_faults`, `get_incident_bundle` verification join)
+  - `backend/src/cha_bagan/adapters/api.py` (`GET /api/v1/runs/{id}`, `POST /api/v1/runs/{id}/faults`, `PATCH /api/v1/slo/{id}`, dynamic `/services` & `/slo`, persisted `verification`)
+  - `backend/tests/test_p5_gemini_rag_simulation.py` (`test_contract_runs_faults_slo_patch_and_persisted_verification`)
+  - `shared/openapi.json` (`33` paths), `shared/API_CONTRACT.md`, `shared/HANDOFF.md`, `backend/TASKS.md`, `backend/docs/{IMPLEMENTATION_REPORT,evidence}.md`, `backend/CHANGELOG.md`
+- **Commands & results**:
+  - `backend\.venv\Scripts\alembic.exe upgrade head` → exit 0 (`0004_slo_verification (head)`)
+  - `backend\.venv\Scripts\python.exe -m ruff check backend\src backend\tests` → exit 0 (`All checks passed!`)
+  - `backend\.venv\Scripts\python.exe -m pytest backend\tests -q` → exit 0 (`58 passed in 8.82s`)
+  - Frozen `shared/openapi.json` (`33` paths) → exit 0
+
 ### 2026-12-05 — Backend API Latency Root-Cause Diagnosis & N+1 Query Optimization
 - **Diagnosis**: Hosted PostgreSQL (`db.prisma.io`) exhibits ~211 ms WAN RTT per SQL round trip (`~896–941 ms` cold TLS connect). `GET /api/v1/incidents` executed `1 + 2N` (`1,803` queries across 901 incidents), `GET /api/v1/incidents/{id}` executed 8 serial sessions (`1,717.3 ms`), `/metrics` & `/api/v1/history/all` loaded full ORM collections into Python before `len()`/`[:limit]`, `/api/v1/platform/status` opened 3 separate sessions (`655.5 ms`), and `pool_pre_ping=True` added extra WAN `SELECT 1` round trips.
 - **Changed paths**:

@@ -14,7 +14,9 @@ from cha_bagan.adapters.api import (
     ClosureRequest,
     KillSwitchRequest,
     PlanRequest,
+    RunFaultRequest,
     ScenarioRunRequest,
+    SloPatchRequest,
     VerificationRequest,
     create_app,
 )
@@ -329,6 +331,68 @@ def test_hot_endpoints_avoid_n_plus_one_queries(tmp_path) -> None:
         assert b"cha_bagan_incidents_total 45" in met_res.body
     finally:
         event.remove(app_store.engine, "before_cursor_execute", _count_sql)
+
+
+def test_contract_runs_faults_slo_patch_and_persisted_verification(tmp_path) -> None:
+    db_url = f"sqlite:///{tmp_path / 'contract_ext.db'}"
+    app = create_app(db_url, seed=False)
+    started = _route(app, "/api/v1/scenarios/{scenario_id}/runs", "POST")(
+        "A", ScenarioRunRequest(adapter="rules", auto_investigate=True)
+    )
+    run_id = started["data"]["simulation_run"]["id"]
+    inc_id = started["data"]["simulation_run"]["incident_id"]
+
+    # GET /api/v1/runs/{run_id} & POST /api/v1/runs/{run_id}/faults
+    run_info = _route(app, "/api/v1/runs/{run_id}")(run_id)
+    assert run_info["success"] is True
+    assert run_info["data"]["id"] == run_id
+
+    fault_res = _route(app, "/api/v1/runs/{run_id}/faults", "POST")(
+        run_id, RunFaultRequest(fault_type="self_heal_conflict", enabled=True, details={"owner": "argocd"})
+    )
+    assert fault_res["data"]["controller_state"]["self_heal_active"] is True
+    assert fault_res["data"]["controller_state"]["faults"]["self_heal_conflict"]["enabled"] is True
+    # Clear self-heal fault so remediation plan can proceed to verification
+    cleared = _route(app, "/api/v1/runs/{run_id}/faults", "POST")(
+        run_id, RunFaultRequest(fault_type="self_heal_conflict", enabled=False)
+    )
+    assert cleared["data"]["controller_state"]["self_heal_active"] is False
+
+    # PATCH /api/v1/slo/{service_id} updates version + dynamic GET /api/v1/slo
+    patched = _route(app, "/api/v1/slo/{service_id}", "PATCH")(
+        "payments-api", SloPatchRequest(objective=0.995, expected_version=0)
+    )
+    assert patched["data"]["objective"] == 0.995
+    assert patched["data"]["version"] == 1
+
+    with pytest.raises(AppApiError) as conflict:
+        _route(app, "/api/v1/slo/{service_id}", "PATCH")(
+            "payments-api", SloPatchRequest(objective=0.99, expected_version=0)
+        )
+    assert conflict.value.code == ErrorCode.INVALID_STATE_TRANSITION
+
+    slos = _route(app, "/api/v1/slo")()
+    pay_slo = next(s for s in slos["data"] if s["service_id"] == "payments-api")
+    assert pay_slo["objective"] == 0.995
+    assert pay_slo["version"] == 1
+
+    # Persisted verification shows up inside GET /api/v1/incidents/{id}
+    _route(app, "/api/v1/controls/autonomy", "POST")(AutonomyRequest(autonomy=AutonomyLevel.L2))
+    plan_res = _route(app, "/api/v1/incidents/{incident_id}/plans", "POST")(
+        inc_id, PlanRequest(target="DestinationRule/ledger-service", actor="planner")
+    )
+    _route(app, "/api/v1/incidents/{incident_id}/approvals", "POST")(
+        inc_id, ApprovalRequest(approval_id=plan_res["data"]["plan_id"], decision="approved", actor="sre-lead")
+    )
+    _route(app, "/api/v1/incidents/{incident_id}/actions", "POST")(
+        inc_id, ActionRequest(action="roll_back", target="DestinationRule/ledger-service", idempotency_key="k-ver-1")
+    )
+    _route(app, "/api/v1/incidents/{incident_id}/verification", "POST")(
+        inc_id, VerificationRequest(hold_seconds=300)
+    )
+    detail = _route(app, "/api/v1/incidents/{incident_id}")(inc_id)
+    assert detail["data"]["verification"] is not None
+    assert detail["data"]["verification"]["recovered"] is True
 
 
 def test_live_telemetry_degraded_without_endpoints() -> None:
