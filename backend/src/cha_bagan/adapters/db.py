@@ -264,6 +264,32 @@ class WorkerHeartbeatRow(Base):
     status: Mapped[str] = mapped_column(String(32), default="READY")
 
 
+class SloConfigRow(Base):
+    __tablename__ = "slo_configs"
+
+    service_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    objective: Mapped[float] = mapped_column(Float, default=0.999)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    updated_by: Mapped[str] = mapped_column(String(128), default="system")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
+
+
+class VerificationResultRow(Base):
+    __tablename__ = "verification_results"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    incident_id: Mapped[str] = mapped_column(String(64), index=True)
+    recovered: Mapped[bool] = mapped_column(Boolean)
+    cause_removed: Mapped[bool] = mapped_column(Boolean)
+    symptom_resolved: Mapped[bool] = mapped_column(Boolean)
+    hold_satisfied: Mapped[bool] = mapped_column(Boolean)
+    metastable_retry_storm: Mapped[bool] = mapped_column(Boolean, default=False)
+    proposed_next_step: Mapped[str] = mapped_column(Text, default="")
+    summary: Mapped[str] = mapped_column(Text)
+    verified_by: Mapped[str] = mapped_column(String(128), default="verifier")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
+
+
 class SqlAlchemyAuditStore:
     def __init__(self, database_url: str, create_schema: bool = True) -> None:
         normalized = normalize_database_url(database_url)
@@ -1075,23 +1101,32 @@ class SqlAlchemyAuditStore:
             .limit(1)
             .scalar_subquery()
         )
+        latest_ver_id = (
+            select(VerificationResultRow.id)
+            .where(VerificationResultRow.incident_id == incident_id)
+            .order_by(VerificationResultRow.created_at.desc())
+            .limit(1)
+            .scalar_subquery()
+        )
         with self._session_factory() as session:
             row = session.execute(
                 select(
                     IncidentRow,
                     PlatformSettingsRow,
                     RemediationPlanRow,
+                    VerificationResultRow,
                     latest_sim_id.label("sim_id"),
                     latest_agent_id.label("agent_run_id"),
                 )
                 .select_from(IncidentRow)
                 .outerjoin(PlatformSettingsRow, PlatformSettingsRow.id == "global")
                 .outerjoin(RemediationPlanRow, RemediationPlanRow.id == latest_plan_id)
+                .outerjoin(VerificationResultRow, VerificationResultRow.id == latest_ver_id)
                 .where(IncidentRow.id == incident_id)
             ).first()
             if row is None:
                 return None
-            inc_row, settings_row, plan_row, sim_id, agent_run_id = row
+            inc_row, settings_row, plan_row, ver_row, sim_id, agent_run_id = row
             saga_rows = session.scalars(
                 select(SagaStepRow).where(SagaStepRow.incident_id == incident_id).order_by(SagaStepRow.step_order)
             ).all()
@@ -1117,6 +1152,147 @@ class SqlAlchemyAuditStore:
             "plan": self._to_plan(plan_row) if plan_row is not None else None,
             "agent_run_id": agent_run_id,
             "saga_steps": saga_steps,
+            "verification": self._to_verification(ver_row) if ver_row is not None else None,
+        }
+
+    def get_slo_configs(self) -> dict[str, dict[str, Any]]:
+        with self._session_factory() as session:
+            rows = session.scalars(select(SloConfigRow)).all()
+            return {
+                r.service_id: {
+                    "service_id": r.service_id,
+                    "objective": float(r.objective),
+                    "version": int(r.version),
+                    "updated_by": r.updated_by,
+                    "updated_at": (r.updated_at.replace(tzinfo=UTC) if r.updated_at.tzinfo is None else r.updated_at)
+                    .astimezone(UTC)
+                    .strftime("%Y-%m-%dT%H:%M:%SZ"),
+                }
+                for r in rows
+            }
+
+    def upsert_slo_config(
+        self,
+        service_id: str,
+        *,
+        objective: float,
+        expected_version: int | None = None,
+        actor: str = "sre-operator",
+    ) -> dict[str, Any]:
+        now = datetime.now(UTC)
+        with self._session_factory() as session:
+            row = session.get(SloConfigRow, service_id)
+            if row is None:
+                if expected_version is not None and expected_version != 0:
+                    raise ValueError(f"SLO config version conflict for {service_id}: expected {expected_version}, actual 0")
+                row = SloConfigRow(
+                    service_id=service_id,
+                    objective=objective,
+                    version=1,
+                    updated_by=actor,
+                    updated_at=now,
+                )
+                session.add(row)
+            else:
+                if expected_version is not None and row.version != expected_version:
+                    raise ValueError(
+                        f"SLO config version conflict for {service_id}: expected {expected_version}, actual {row.version}"
+                    )
+                row.objective = objective
+                row.version += 1
+                row.updated_by = actor
+                row.updated_at = now
+            session.commit()
+            return {
+                "service_id": row.service_id,
+                "objective": float(row.objective),
+                "version": int(row.version),
+                "updated_by": row.updated_by,
+                "updated_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            }
+
+    def get_latest_metric_summary_by_service(self) -> dict[str, dict[str, Any]]:
+        with self._session_factory() as session:
+            rows = session.scalars(
+                select(ObservationRow)
+                .where(ObservationRow.kind == "metric", ObservationRow.phase == "pre_action")
+                .order_by(ObservationRow.timestamp.desc())
+                .limit(200)
+            ).all()
+            out: dict[str, dict[str, Any]] = {}
+            for r in rows:
+                if r.service in out:
+                    continue
+                p = r.payload or {}
+                err = float(p.get("value", p.get("error_rate", 0.001)))
+                total = int(p.get("total", p.get("denominator_total", 30000)))
+                good = int(p.get("good", max(0, round(total * (1.0 - err)))))
+                out[r.service] = {
+                    "error_rate": max(0.0, min(1.0, err)),
+                    "good": good,
+                    "total": max(1, total),
+                    "rps": float(p.get("rps", 100.0)),
+                    "excluded_canary": int(p.get("excluded_canary", 0)),
+                    "excluded_rl": int(p.get("excluded_rl", 0)),
+                    "excluded_retries": int(p.get("excluded_retries", 0)),
+                }
+            return out
+
+    def save_verification_result(self, data: dict[str, Any]) -> None:
+        with self._session_factory() as session:
+            session.add(
+                VerificationResultRow(
+                    id=data["id"],
+                    incident_id=data["incident_id"],
+                    recovered=bool(data["recovered"]),
+                    cause_removed=bool(data["cause_removed"]),
+                    symptom_resolved=bool(data["symptom_resolved"]),
+                    hold_satisfied=bool(data["hold_satisfied"]),
+                    metastable_retry_storm=bool(data.get("metastable_retry_storm", False)),
+                    proposed_next_step=str(data.get("proposed_next_step", "")),
+                    summary=str(data["summary"]),
+                    verified_by=str(data.get("verified_by", "verifier")),
+                    created_at=data.get("created_at", datetime.now(UTC)),
+                )
+            )
+            session.commit()
+
+    def update_simulation_faults(
+        self,
+        run_id: str,
+        *,
+        fault_type: str,
+        enabled: bool = True,
+        details: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        with self._session_factory() as session:
+            row = session.get(SimulationRunRow, run_id)
+            if row is None:
+                return None
+            state = dict(row.controller_state or {})
+            faults = dict(state.get("faults") or {})
+            faults[fault_type] = {"enabled": enabled, **(details or {})}
+            state["faults"] = faults
+            if fault_type == "self_heal_conflict":
+                state["self_heal_active"] = enabled
+            row.controller_state = state
+            session.commit()
+            return self._to_sim_run(row)
+
+    @staticmethod
+    def _to_verification(row: VerificationResultRow) -> dict[str, Any]:
+        ts = row.created_at.replace(tzinfo=UTC) if row.created_at.tzinfo is None else row.created_at
+        return {
+            "id": row.id,
+            "recovered": row.recovered,
+            "cause_removed": row.cause_removed,
+            "symptom_resolved": row.symptom_resolved,
+            "hold_satisfied": row.hold_satisfied,
+            "metastable_retry_storm": row.metastable_retry_storm,
+            "proposed_next_step": row.proposed_next_step,
+            "summary": row.summary,
+            "verified_by": row.verified_by,
+            "verified_at": ts.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
 
     def get_history_page(self, entity_id: str, limit: int = 50) -> tuple[list[HistoryEvent], int, str | None]:

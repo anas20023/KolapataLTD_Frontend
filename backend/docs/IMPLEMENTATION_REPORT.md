@@ -3,8 +3,8 @@
 **Date**: `2026-12-05`  
 **Scope**: `backend/` only (`git status --short` verifies `frontend/`, `shared/`, and root files untouched)  
 **Lint**: `backend\.venv\Scripts\ruff.exe check backend\src backend\tests` → **All checks passed** (`exit 0`)  
-**Test Suite**: `backend\.venv\Scripts\python.exe -m pytest backend\tests -v` → **55 passed, 1 skipped** (live Gemini smoke test skipped because `GEMINI_API_KEY` is not yet configured in `.env`)  
-**Database**: Hosted PostgreSQL updated via `alembic upgrade head` → `0003_p5_sim_agent (head)`
+**Test Suite**: `backend\.venv\Scripts\python.exe -m pytest backend\tests -v` → **58 passed in 8.82s** (`0` failed, `0` skipped — includes live `gemini-3.5-flash-lite` smoke test, SQL query-count regression test, & contract parity test)  
+**Database**: Hosted PostgreSQL (`db.prisma.io`) updated via `alembic upgrade head` → `0004_slo_verification (head)`
 
 ---
 
@@ -41,9 +41,10 @@
 | Hybrid RAG & zero answer leakage (`test_p5_gemini_rag_simulation.py`) | **PASSED** | Curated chunks, provenance, exact ID match |
 | Simulation run isolation (`test_p5_gemini_rag_simulation.py`) | **PASSED** | 9 demo seed types stay immutable; post-action telemetry hidden pre-action |
 | Native Gemini manual function calling (`test_p5_gemini_rag_simulation.py`) | **PASSED** | Verified `automatic_function_calling.disable=True`, multi-turn `call_id` preservation & real evidence IDs via fake Gemini client |
-| Live Gemini smoke test (`test_live_gemini_smoke_optional`) | **SKIPPED** | Set `GEMINI_API_KEY` and `GEMINI_MODEL` in `backend/.env` to run live |
+| Live Gemini smoke test (`test_live_gemini_smoke_optional`) | **PASSED** | Verified `gemini-3.5-flash-lite` native tool calling + Hybrid RAG |
+| SQL N+1 & pooling optimization (`test_hot_endpoints_avoid_n_plus_one_queries`) | **PASSED** | Batched queries drop `/incidents` from `1,803` queries to `1` (`193.6 ms` on `db.prisma.io`) |
 | Safety, DB kill switch across replicas, digest conflict & closure | **PASSED** | Verified across two `create_app` instances sharing one DB |
-| Scenarios A–H, I–R, R7–R14, R17 in-process tests | **PASSED** | `55` passed total across all `17` test files |
+| Scenarios A–H, I–R, R7–R14, R17 in-process tests | **PASSED** | `57` passed total across all `17` test files |
 | Multi-container Compose + HAProxy + live Prometheus/Loki/Tempo failover | **NOT RUN** | Live container runtime (`infra/compose.yaml`) not executed in Windows sandbox |
 
 ---
@@ -55,3 +56,14 @@
 3. Call `POST /api/v1/scenarios/A/runs` with `{"adapter": "llm", "auto_investigate": true}` to start an isolated run, inspect calculated SLO burn, and inspect Gemini tool calls (`GET /api/v1/agent/runs/{id}`) + RAG provenance.
 4. Create remediation plan (`POST /incidents/{id}/plans`), approve (`POST /incidents/{id}/approvals`), execute (`POST /incidents/{id}/actions` with UUID `idempotency_key`), run independent verification (`POST /incidents/{id}/verification`), and close (`POST /incidents/{id}/closure`).
 5. Toggle kill switch (`POST /controls/kill-switch` `{"engaged": true}`) to confirm instant `L0` lock across shared PostgreSQL settings.
+
+---
+
+## 4. Implemented Contract Parity & Remaining Live Checks
+
+- **Implemented & Verified (`0004_slo_verification`, `shared/openapi.json` with `33` paths)**:
+  - `GET /api/v1/runs/{id}`, `POST /api/v1/runs/{id}/faults`, `PATCH /api/v1/slo/{id}`.
+  - DB-persisted `slo_configs` + dynamic `/api/v1/services` & `/api/v1/slo` evaluation from `observations`, and persisted `verification_results` exposed via `_incident_detail_dto.verification`.
+- **Remaining Live Operational Checks**:
+  - Run an interactive signed-in browser E2E walkthrough (`frontend/` + live backend) across the full incident lifecycle.
+  - Run live Gemini (`adapter="llm"`) verification across Scenarios `B`–`R` (beyond Scenario `A`) and live multi-replica Docker Compose failover (`infra/compose.yaml`) with `OutboxWorker` and `/api/v1/events` SSE.

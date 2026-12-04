@@ -8,10 +8,11 @@ All file paths, symbols, and test results below reflect code directly implemente
 
 - **Lint**: `backend\.venv\Scripts\ruff.exe check backend\src backend\tests` → `All checks passed!` (`exit 0`)
 - **Architecture Boundary**: `tests/test_architecture.py` (`test_domain_has_no_forbidden_imports`) → `PASSED` (confirms `src/cha_bagan/domain/` has zero FastAPI, SQLAlchemy, HTTPX, OTel SDK, or LLM framework imports)
-- **Full Test Suite**: `backend\.venv\Scripts\python.exe -m pytest backend\tests -v` → **`50 passed in 3.87s`** (`0` failed, `0` skipped across `16` test files)
-- **Hosted PostgreSQL Migration & Seed** (recorded in [PROGRESS.md](file:///j:/ALIF/hacathon_sylet/KolapataLTD_Frontend/backend/PROGRESS.md)):
-  - `alembic stamp 0002_worker_heartbeats` → `exit 0` (`11` tables: `4` Better Auth tables + `7` backend tables)
+- **Full Test Suite**: `backend\.venv\Scripts\python.exe -m pytest backend\tests -v` → **`58 passed in 8.82s`** (`0` failed, `0` skipped across `17` test files, including live `gemini-3.5-flash-lite` smoke, SQL N+1 regression test, & contract parity test)
+- **Hosted PostgreSQL Migration, Seed & Latency** (recorded in [PROGRESS.md](file:///j:/ALIF/hacathon_sylet/KolapataLTD_Frontend/backend/PROGRESS.md)):
+  - `alembic current` → `0004_slo_verification (head)` (`exit 0`)
   - `python -m cha_bagan.adapters.seed` → `Seeded 900 new demo incidents. Total incidents in DB: 901` (`INC-001` + `900` demo incidents across `9` scenarios)
+  - Live `TestClient` read/OpenAPI check on `db.prisma.io`: `16/16` endpoints HTTP `200`, batched hot GETs `166.0–222.7 ms` (`/api/v1/incidents` `193.6 ms`, `/api/v1/incidents/INC-001` `222.7 ms`)
 
 ---
 
@@ -66,6 +67,7 @@ All file paths, symbols, and test results below reflect code directly implemente
 
 ## 4. Explicit Limitations & Simulated vs Measured Boundaries
 
-- **Simulated / In-Process Verified**: FastAPI endpoints, SSE framing, `LlmReasoningAdapter` circuit-breaker fallback, GitOps Saga steps, and `OutboxWorker` lease/recovery were verified synchronously in-process (`pytest`) rather than via live Docker Compose multi-container execution (`infra/compose.yaml` + HAProxy) or a live external LLM endpoint.
-- **Sandbox Constraint**: On Windows sandbox shells, `TestClient` / `asyncio.run()` hangs on loopback sockets and outbound PostgreSQL (`db.prisma.io`) requires `BypassSandbox: true`; hosted DB schema/seed commands were executed directly with sandbox bypass during P0/P2 setup.
-- **Scope Boundary**: Backend-only scope; `shared/` and `frontend/` were left unmodified (`docs/API_RESPONSE_ARCHITECTURE.md` documents the `/api/v1` `{success, data, meta, error}` response contract).
+- **Measured Live**: Hosted PostgreSQL (`db.prisma.io`) schema & `901` incidents (`alembic 0003_p5_sim_agent`), live Gemini (`gemini-3.5-flash-lite`) native tool-calling Scenario A smoke test, `16/16` live GET/OpenAPI checks + `404`/`422` envelopes, and batched endpoint latencies (`166.0–222.7 ms`).
+- **Simulated / In-Process Verified**: Multi-turn Gemini Scenarios `B`–`R` (fake-client/rules-fallback in `pytest`), SSE streaming, GitOps Saga steps, write-mutation flows, and `OutboxWorker` lease/recovery were verified in-process (`pytest`) rather than via live Docker Compose multi-container execution (`infra/compose.yaml` + HAProxy).
+- **Contract & OpenAPI Status**: Full `shared/API_CONTRACT.md` route parity implemented (`GET /runs/{id}`, `POST /runs/{id}/faults`, `PATCH /slo/{id}`), persisted `slo_configs` & `verification_results` (`alembic 0004_slo_verification`), dynamic `/api/v1/services` & `/api/v1/slo`, and frozen `shared/openapi.json` (`33` paths).
+- **Remaining Live Operational Checks**: Interactive signed-in browser E2E walkthrough, live Gemini runs for Scenarios `B`–`R` (beyond Scenario `A`), and live Docker Compose multi-container failover (`infra/compose.yaml` + HAProxy + `OutboxWorker`).

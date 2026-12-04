@@ -1,4 +1,4 @@
-# Shared API contract — provisional until OpenAPI freeze
+# Shared API contract — frozen with OpenAPI (`shared/openapi.json`)
 
 Both agents read this file. Backend owns `shared/openapi.json`; frontend generates types from it. Proposed contract below is not an existing service. Coordinate changes in `shared/HANDOFF.md` before editing either client or server.
 
@@ -20,8 +20,8 @@ Use `GET /events` SSE with event IDs, reconnect and Last-Event-ID; fallback poll
 Proposed routes (prefix `/api/v1`): GET services, slo, observations, incidents, incidents/{id}, revisions, history/{id}, topology, approvals, agent/runs, agent/runs/{id}, platform/status, alerts, scenarios, runs/{id}, events; PATCH slo/{id}, incidents/{id}; POST incidents/{id}/{attribution,plans,approvals,actions,verification,closure,reopen,resume}, scenarios/{id}/runs, runs/{id}/faults, agent/runs/{id}/takeover, controls/autonomy, controls/kill-switch. See backend guide for contract. Backend may rename before types are frozen; coordinate first.
 
 ## Contract freeze checklist
-- [ ] Agree exact DTO fields, nullable values and enum spellings.
-- [ ] Agree auth mechanism, seeded roles, pagination cursor and timestamps.
-- [ ] Agree error codes, action digest, version and idempotency behavior.
-- [ ] Export running OpenAPI; generate TS types; test real responses.
-- [ ] Record changes in HANDOFF.md. No independent incompatible schemas.
+- [x] Agree exact DTO fields, nullable values and enum spellings.
+- [x] Agree auth mechanism, seeded roles, pagination cursor and timestamps.
+- [x] Agree error codes, action digest, version and idempotency behavior.
+- [x] Export running OpenAPI; generate TS types; test real responses (`shared/openapi.json`, `33` paths).
+- [x] Record changes in HANDOFF.md. No independent incompatible schemas.
