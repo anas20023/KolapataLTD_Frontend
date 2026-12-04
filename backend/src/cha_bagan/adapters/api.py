@@ -584,8 +584,7 @@ def create_app(
         cfg = _load_slo_yaml().get("slo", {})
         edge_set = set(cfg.get("edge_path_services", []))
         all_svcs = list(cfg.get("edge_path_services", [])) + list(cfg.get("off_path_services", []))
-        slo_configs = store.get_slo_configs()
-        obs_by_svc = store.get_latest_metric_summary_by_service()
+        slo_configs, obs_by_svc = store.get_slo_snapshot()
         default_obj = float(cfg.get("default_objective", 0.999))
         items = []
         for s in all_svcs:
@@ -622,8 +621,7 @@ def create_app(
         slo_cfg = cfg.get("slo", {})
         default_obj = float(slo_cfg.get("default_objective", 0.999))
         svcs = list(slo_cfg.get("edge_path_services", []))
-        slo_configs = store.get_slo_configs()
-        obs_by_svc = store.get_latest_metric_summary_by_service()
+        slo_configs, obs_by_svc = store.get_slo_snapshot()
         items = []
         for s in svcs:
             conf = slo_configs.get(s, {})

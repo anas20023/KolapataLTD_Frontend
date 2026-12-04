@@ -131,6 +131,7 @@ export function IncidentDetailView({ id }: { id: string }) {
   }
 
   const inc = detailQuery.data;
+  const effectivePlanId = planIdInput.trim() || inc.plan?.id || "";
   const history = historyQuery.data?.items ?? [];
   const primaryCandidate = inc.attribution.candidates[0];
 
@@ -591,50 +592,80 @@ export function IncidentDetailView({ id }: { id: string }) {
               inc.verification?.cause_removed && inc.verification?.symptom_resolved
             );
 
-            const stageGuidance: Record<string, { badge: string; text: string }> = {
-              DETECTED: {
-                badge: "Step 1 · Investigation",
-                text: "Run AI investigation or confirm a root cause in Attribution before planning a fix.",
-              },
-              ATTRIBUTING: {
-                badge: "Step 1 · Investigation",
-                text: "Root-cause analysis is in progress. Review evidence or re-run the AI agent.",
-              },
-              NEEDS_REVIEW: {
-                badge: "Step 1 · Review Required",
-                text: "Evidence is incomplete or declined. Confirm root cause in Attribution to proceed.",
-              },
-              ATTRIBUTED: {
-                badge: "Step 2 · Create Plan",
-                text: "Root cause is confirmed. Choose a safe mitigation action below to run safety checks.",
-              },
-              PLANNING: {
-                badge: "Step 2 · Create Plan",
-                text: "Choose a remediation strategy below to generate a plan and evaluate safety guards.",
-              },
-              AWAITING_APPROVAL: {
-                badge: "Step 3 · Human Approval Needed",
-                text: `A safety guardrail or autonomy policy paused ${effectivePlanId || "this plan"}. Approve, reject, or escalate below.`,
-              },
-              EXECUTING: {
-                badge: "Step 4 · Ready to Execute",
-                text: `Plan ${effectivePlanId || ""} is approved. Run the remediation action below.`,
-              },
-              VERIFYING: {
-                badge: isVerified ? "Step 5 · Verified & Ready to Close" : "Step 5 · Verify Recovery",
-                text: isVerified
-                  ? "Post-action telemetry confirms the service recovered. Close the incident to archive it."
-                  : "Action ran. Check post-action telemetry to confirm cause removal and SLI recovery.",
-              },
-              RESOLVED: {
-                badge: "Resolved",
-                text: "Incident is closed and recorded in audit history. Reopen only if errors return.",
-              },
-              ESCALATED: {
-                badge: "Escalated",
-                text: "Blocked by safety/GitOps ownership or failed verification. Resume planning once resolved externally.",
-              },
-            };
+              <div className="flex flex-col gap-2 border-t border-border pt-3 sm:flex-row sm:items-center">
+                <Input
+                  value={effectivePlanId}
+                  onChange={(e) => setPlanIdInput(e.target.value)}
+                  placeholder={inc.plan?.id || "Propose a plan first"}
+                  className="h-8 w-36 font-mono text-xs"
+                  aria-label="Plan ID"
+                />
+                <Input
+                  value={approvalRationale}
+                  onChange={(e) => setApprovalRationale(e.target.value)}
+                  placeholder="Approval / rejection rationale..."
+                  className="h-8 text-xs"
+                  aria-label="Approval rationale"
+                />
+                <div className="flex shrink-0 flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={approvalMutation.isPending || !effectivePlanId}
+                    onClick={() =>
+                      void runCommand("Approve plan", () =>
+                        approvalMutation.mutateAsync({
+                          incidentId: inc.id,
+                          planId: effectivePlanId,
+                          decision: "approve",
+                          actor,
+                          rationale: approvalRationale || "Approved in console",
+                        })
+                      )
+                    }
+                  >
+                    Approve
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={approvalMutation.isPending || !effectivePlanId}
+                    onClick={() =>
+                      void runCommand("Reject plan", () =>
+                        approvalMutation.mutateAsync({
+                          incidentId: inc.id,
+                          planId: effectivePlanId,
+                          decision: "reject",
+                          actor,
+                          rationale: approvalRationale || "Rejected in console",
+                        })
+                      )
+                    }
+                  >
+                    Reject
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="destructive"
+                    disabled={approvalMutation.isPending || !effectivePlanId}
+                    onClick={() =>
+                      void runCommand("Escalate plan", () =>
+                        approvalMutation.mutateAsync({
+                          incidentId: inc.id,
+                          planId: effectivePlanId,
+                          decision: "escalate",
+                          actor,
+                          rationale: approvalRationale || "Escalated in console",
+                        })
+                      )
+                    }
+                  >
+                    Escalate
+                  </Button>
+                </div>
+              </div>
 
             const guide = stageGuidance[inc.status] ?? {
               badge: inc.status,

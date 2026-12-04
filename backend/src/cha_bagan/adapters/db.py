@@ -16,11 +16,15 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    cast,
     create_engine,
     func,
+    literal,
+    null,
     or_,
     select,
     text,
+    union_all,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -1252,6 +1256,51 @@ class SqlAlchemyAuditStore:
                     "excluded_retries": int(p.get("excluded_retries", 0)),
                 }
             return out
+
+    def get_slo_snapshot(self) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+        """Fetch SLO overrides and latest pre-action metric summaries in 1 SQL round trip."""
+        cfg_q = select(
+            literal("cfg").label("k"),
+            SloConfigRow.service_id.label("svc"),
+            SloConfigRow.objective.label("obj"),
+            SloConfigRow.version.label("ver"),
+            cast(null(), JSON).label("payload"),
+        )
+        obs_sub = (
+            select(
+                literal("obs").label("k"),
+                ObservationRow.service.label("svc"),
+                literal(0.0).label("obj"),
+                literal(0).label("ver"),
+                ObservationRow.payload.label("payload"),
+            )
+            .where(ObservationRow.kind == "metric", ObservationRow.phase == "pre_action")
+            .order_by(ObservationRow.timestamp.desc())
+            .limit(50)
+            .subquery()
+        )
+        obs_q = select(obs_sub.c.k, obs_sub.c.svc, obs_sub.c.obj, obs_sub.c.ver, obs_sub.c.payload)
+        configs: dict[str, dict[str, Any]] = {}
+        metrics: dict[str, dict[str, Any]] = {}
+        with self._session_factory() as session:
+            for k, svc, obj, ver, payload in session.execute(union_all(cfg_q, obs_q)).all():
+                if k == "cfg":
+                    configs[svc] = {"service_id": svc, "objective": float(obj), "version": int(ver)}
+                elif svc not in metrics:
+                    p = payload or {}
+                    err = float(p.get("value", p.get("error_rate", 0.001)))
+                    total = int(p.get("total", p.get("denominator_total", 30000)))
+                    good = int(p.get("good", max(0, round(total * (1.0 - err)))))
+                    metrics[svc] = {
+                        "error_rate": max(0.0, min(1.0, err)),
+                        "good": good,
+                        "total": max(1, total),
+                        "rps": float(p.get("rps", 100.0)),
+                        "excluded_canary": int(p.get("excluded_canary", 0)),
+                        "excluded_rl": int(p.get("excluded_rl", 0)),
+                        "excluded_retries": int(p.get("excluded_retries", 0)),
+                    }
+        return configs, metrics
 
     def save_verification_result(self, data: dict[str, Any]) -> None:
         with self._session_factory() as session:

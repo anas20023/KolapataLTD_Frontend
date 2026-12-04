@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import random
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -9,7 +10,9 @@ from sqlalchemy import select
 from cha_bagan.adapters.db import (
     HistoryEventRow,
     IncidentRow,
+    RemediationPlanRow,
     SqlAlchemyAuditStore,
+    compute_action_digest,
     load_database_url,
 )
 from cha_bagan.adapters.fixture_loader import load_scenario_fixture
@@ -293,55 +296,87 @@ def seed_from_fixtures(store: SqlAlchemyAuditStore, fixtures_dir: Path | None = 
     return 1
 
 
-def seed_demo_incidents(store: SqlAlchemyAuditStore, per_scenario: int = 100) -> int:
-    """Idempotently bulk-seed 900 demo incidents (100 per each of the 9 mock-data scenarios) + history."""
+def seed_demo_incidents(store: SqlAlchemyAuditStore, per_scenario: int = 100, random_count: int | None = None) -> int:
+    """Idempotently bulk-seed demo incidents + history (+ plans for awaiting/executing states)."""
     base_time = datetime(2026, 12, 3, 14, 0, 0, tzinfo=UTC)
-    with store._session_factory() as session:
-        existing_ids = set(session.scalars(select(IncidentRow.id)).all())
-        existing_evt_ids = set(session.scalars(select(HistoryEventRow.id)).all())
-
-        inc_rows: list[IncidentRow] = []
-        evt_rows: list[HistoryEventRow] = []
+    if random_count is not None:
+        chosen = random.sample(DEMO_SCENARIO_TEMPLATES, k=min(random_count, len(DEMO_SCENARIO_TEMPLATES)))
+        pairs = [(i, tpl, 1) for i, tpl in enumerate(chosen, start=1)]
+    else:
+        pairs = []
         idx = 0
         for tpl in DEMO_SCENARIO_TEMPLATES:
             for n in range(1, per_scenario + 1):
                 idx += 1
-                inc_id = f"INC-DEMO-{idx:04d}"
-                if inc_id in existing_ids:
-                    continue
-                ts = base_time + timedelta(minutes=idx)
-                cause = dict(tpl["cause"])
-                cause["run_id"] = f"RUN-DEMO-{tpl['scenario']}-{n:03d}"
-                inc_rows.append(
-                    IncidentRow(
-                        id=inc_id,
-                        summary=tpl["summary_tpl"].format(n=n),
-                        severity=tpl["severity"].value,
-                        severity_reason=tpl["severity_reason"],
-                        status=tpl["status"].value,
-                        attributed_cause=cause,
-                        blast_radius=list(tpl["blast_radius"]),
-                        error_budget_consumed=tpl["budget_consumed"],
-                        error_budget_remaining=round(max(0.0, 1.0 - tpl["budget_consumed"]), 4),
+                pairs.append((idx, tpl, n))
+
+    with store._session_factory() as session:
+        existing_ids = set(session.scalars(select(IncidentRow.id)).all())
+        existing_evt_ids = set(session.scalars(select(HistoryEventRow.id)).all())
+        existing_plan_ids = set(session.scalars(select(RemediationPlanRow.id)).all())
+
+        inc_rows: list[IncidentRow] = []
+        evt_rows: list[HistoryEventRow] = []
+        plan_rows: list[RemediationPlanRow] = []
+        for idx, tpl, n in pairs:
+            inc_id = f"INC-DEMO-{idx:04d}"
+            if inc_id in existing_ids:
+                continue
+            ts = base_time + timedelta(minutes=idx)
+            cause = dict(tpl["cause"])
+            cause["run_id"] = f"RUN-DEMO-{tpl['scenario']}-{n:03d}"
+            inc_rows.append(
+                IncidentRow(
+                    id=inc_id,
+                    summary=tpl["summary_tpl"].format(n=n),
+                    severity=tpl["severity"].value,
+                    severity_reason=tpl["severity_reason"],
+                    status=tpl["status"].value,
+                    attributed_cause=cause,
+                    blast_radius=list(tpl["blast_radius"]),
+                    error_budget_consumed=tpl["budget_consumed"],
+                    error_budget_remaining=round(max(0.0, 1.0 - tpl["budget_consumed"]), 4),
+                )
+            )
+            evt_id = f"EVT-DEMO-{idx:04d}"
+            if evt_id not in existing_evt_ids:
+                evt_rows.append(
+                    HistoryEventRow(
+                        id=evt_id,
+                        entity_id=inc_id,
+                        event_type=tpl["event_type"],
+                        actor="demo-seeder",
+                        timestamp=ts,
+                        note=f"Seeded Scenario {tpl['scenario']} #{n} ({tpl['status'].value}).",
                     )
                 )
-                evt_id = f"EVT-DEMO-{idx:04d}"
-                if evt_id not in existing_evt_ids:
-                    evt_rows.append(
-                        HistoryEventRow(
-                            id=evt_id,
-                            entity_id=inc_id,
-                            event_type=tpl["event_type"],
-                            actor="demo-seeder",
-                            timestamp=ts,
-                            note=f"Seeded Scenario {tpl['scenario']} #{n} ({tpl['status'].value}).",
-                        )
+            plan_id = f"PLAN-DEMO-{idx:04d}"
+            if tpl["status"] in {IncidentStatus.AWAITING_APPROVAL, IncidentStatus.EXECUTING, IncidentStatus.VERIFYING} and plan_id not in existing_plan_ids:
+                target = f"{cause.get('object_kind', 'Config')}/{cause.get('object_name', 'payments-api')}"
+                actions = [{"action": "roll_back", "target": target}]
+                plan_rows.append(
+                    RemediationPlanRow(
+                        id=plan_id,
+                        incident_id=inc_id,
+                        version=1,
+                        actions=actions,
+                        ladder_level="roll_back",
+                        idempotency_class="idempotent",
+                        reversibility="reversible",
+                        blast_radius=list(tpl["blast_radius"]),
+                        requires_approval=True,
+                        approval_state="APPROVED" if tpl["status"] != IncidentStatus.AWAITING_APPROVAL else "PENDING",
+                        action_digest=compute_action_digest(actions, "roll_back"),
+                        rationale=f"Seeded plan for {inc_id}.",
                     )
+                )
 
         if inc_rows:
             session.add_all(inc_rows)
         if evt_rows:
             session.add_all(evt_rows)
+        if plan_rows:
+            session.add_all(plan_rows)
         session.commit()
         return len(inc_rows)
 

@@ -35,7 +35,9 @@ Append date, changed paths, commands with exit codes, actual results and next ph
 - **Commands & results**:
   - Live `POST /api/v1/scenarios/{B,C,Q}/runs` (`adapter="llm"`, `auto_investigate=true`): hit `gemini-3.5-flash-lite` free-tier 15 RPM (`429 RESOURCE_EXHAUSTED` / `503 UNAVAILABLE`) and verified graceful `rules-fallback` + `Scenario Q` prompt-injection detection (`suspected_prompt_injection`) → exit 0
   - Signed-in Playwright E2E (`uvicorn :8010` + `next start :3000` on `http://localhost:3000`): registered via Better Auth → redirected to `/` → rendered `/incidents` (`INC-001`), `/incidents/INC-001` (`INC-001` + `payments-api`), `/services` (`payments-api`), `/topology` (`payments-api`), `/scenarios`, `/platform`, `/agent` (observed 1 non-fatal React hydration warning `#418`)
-  - Checked `docker --version` (`28.5.2`) & `docker compose version` (`v2.40.3-desktop.1`)
+  - Checked `docker --version` (`28.5.2`) & `docker compose version` (`v2.40.3-desktop.1`); Docker Desktop engine pipe not running (`dockerDesktopLinuxEngine` absent)
+  - Live 3-process R17 verification on hosted PostgreSQL (`db.prisma.io`): `OutboxWorker.run_once()` (`worker-live-1`) + two separate `uvicorn` replicas (`api-1` on `:8001`, `api-2` on `:8002`) → `api-1 hb_age=4.08s`, `api-2 hb_age=4.39s` (`exit 0`)
+  - Checked `next dev` + Playwright for React `#418` hydration error (`0` hydration errors emitted in dev mode)
 
 ### 2026-12-05 — Contract Parity (`runs/{id}`, `runs/{id}/faults`, `slo/{id}`), Dynamic SLO/Verification Persistence & OpenAPI Freeze
 - **Changed / added paths**:
