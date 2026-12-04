@@ -16,6 +16,19 @@ All phases initially NOT STARTED.
 ## Session log
 Append date, changed paths, commands with exit codes, actual results and next phase. Do not mark PASS without a real run.
 
+### 2026-12-05 — P5 Audit & Documentation Alignment (Gemini, Hybrid RAG, Simulation Isolation & Frontend Contract)
+- **Changed / added paths**:
+  - `backend/docs/METHODOLOGY_AUDIT.md` (capability audit table, env keys, commands, gaps & proposed changes)
+  - `backend/docs/adr/0006-gemini-native-tools-hybrid-rag-and-simulation-isolation.md`
+  - `backend/docs/c4/c4-diagrams.md`, `backend/PRD.md`, `backend/ARCHITECTURE.md`, `backend/RULES.md`
+  - `backend/docs/API_RESPONSE_ARCHITECTURE.md`, `backend/docs/05-attribution-ai.md`, `backend/docs/07-api-integration.md`
+  - `backend/TASKS.md`, `backend/README.md`, `backend/CHANGELOG.md`
+- **Commands & results**:
+  - `git status --short` → confirmed changes strictly scoped inside `backend/` (`frontend/`, `shared/`, root untouched)
+  - `backend\.venv\Scripts\ruff.exe check backend\src backend\tests` → exit 0 (`All checks passed!`)
+  - `backend\.venv\Scripts\python.exe -m pytest backend\tests -v` → exit 0 (`50 passed in 4.05s`)
+- **Next phase**: Implement P5 Packages A–G (starting with frontend API contract alignment + DB `simulation_runs`/`platform_settings` + Hybrid RAG + `google-genai` native tool calling).
+
 ### 2026-12-05 — P4: Architecture Decision Records, C4 Diagrams, Evidence Matrix & README
 - **Changed / added paths**:
   - `backend/docs/adr/0001-hexagonal-architecture-boundary.md`
