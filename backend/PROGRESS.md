@@ -16,6 +16,15 @@ All phases initially NOT STARTED.
 ## Session log
 Append date, changed paths, commands with exit codes, actual results and next phase. Do not mark PASS without a real run.
 
+### 2026-12-04 — P2 Slice 3: R11 Git Saga, R12 Verification & R14 Learning
+- **Changed / added paths**:
+  - `backend/src/cha_bagan/domain/git_saga.py` (`analyze_gitops_context`, `plan_field_level_revert`, `run_git_remediation_saga`)
+  - `backend/src/cha_bagan/domain/verification.py` (`evaluate_recovery_state`)
+  - `backend/src/cha_bagan/domain/learning.py` (`find_applicable_corrections`, `compute_calibration_metrics`, `generate_post_incident_review`)
+  - `backend/tests/test_r11_r12_r14.py` (verified against `scenario-M.json` and `gitops-{revert-conflict,sync-window,flux-slow}.json`)
+- **Commands & results**:
+  - `ruff check` + `pytest backend\tests -v` → exit 0 (`42 passed in 3.93s`)
+
 ### 2026-12-04 — P2 Slice 2: R9 Correlation & R10 4-Source Attribution
 - **Changed / added paths**:
   - `backend/src/cha_bagan/domain/correlate.py` (`QueryBudget`, `correlate_evidence`)
