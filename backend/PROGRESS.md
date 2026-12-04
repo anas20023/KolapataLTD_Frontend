@@ -16,6 +16,14 @@ All phases initially NOT STARTED.
 ## Session log
 Append date, changed paths, commands with exit codes, actual results and next phase. Do not mark PASS without a real run.
 
+### 2026-12-04 — P2 Slice 1: R7 OTel Ingest & R8 72h SLO Evaluator
+- **Changed / added paths**:
+  - `backend/src/cha_bagan/domain/telemetry_ingest.py` (`normalize_semconv_attributes`, `ingest_otlp_payload`)
+  - `backend/src/cha_bagan/domain/slo_72h.py` (`counter_deltas_with_resets`, `evaluate_72h_windows`, `compute_occurrences_vs_timeslices`, `compute_latency_sli`, `export_openslo_dict`)
+  - `backend/tests/test_r7_r8.py` (tested against `advanced/variants/latency-queueing.json` and `advanced/scenario-I.json`)
+- **Commands & results**:
+  - `ruff check` + `pytest backend\tests -v` → exit 0 (`32 passed in 3.60s`)
+
 ### 2026-12-04 — Hosted PostgreSQL Persistence & Alembic Sync
 - **Changed / added paths**:
   - `backend/src/cha_bagan/adapters/db.py` (`load_database_url`, `normalize_database_url`, `pool_pre_ping=True`, `ping()`)
