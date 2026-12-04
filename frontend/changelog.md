@@ -2,6 +2,25 @@
 
 All notable modifications to `frontend/` are recorded here in reverse chronological order.
 
+## [2026-12-04] — Disable Mock Mode in `frontend/.env` for Live Backend
+- **Changed**:
+  - `frontend/.env` — Set `NEXT_PUBLIC_MOCK_MODE=false` so the frontend routes requests through `/api/backend/*` to `BASE_API__URL` (`https://zqk6gw6k-8081.inc1.devtunnels.ms`).
+- **Verification**:
+  - Probed `https://zqk6gw6k-8081.inc1.devtunnels.ms/health/ready` → `200 OK` (`{"success":true,"data":{"status":"ready"}}`).
+
+## [2026-12-04] — Backend FastAPI Envelope Integration & `BASE_API__URL` Proxy
+- **Added**:
+  - `frontend/src/app/api/backend/[...path]/route.ts` — Same-origin Next.js BFF proxy forwarding `/api/backend/*` to `process.env.BASE_API__URL || process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000"`, preventing CORS issues and allowing server-only `BASE_API__URL`.
+  - `frontend/src/lib/backend-adapter.ts` — Normalizes live FastAPI endpoints (`/health/ready`, `/api/v1/services`, `/api/v1/slo`, `/api/v1/observations`, `/api/v1/revisions`, `/api/v1/incidents`, `/api/v1/incidents/{id}`, `/api/v1/history/{entity_id}`) into frontend DTOs without fabricating missing telemetry.
+- **Changed**:
+  - `frontend/src/lib/api.ts` — Added `apiFetchEnvelope<T>()` and `{ success, data, meta, error }` envelope unwrapping plus `ApiError` parsing for `BackendErrorBody` (`{ code, message, details }`) and `X-Request-Id`.
+  - `frontend/src/types/api.ts` — Added `BackendEnvelope`, `BackendPaginationMeta`, raw backend response interfaces, `UNATTRIBUTED` severity, and nullable metric fields for live endpoints.
+  - `frontend/src/lib/events.ts` — Gates SSE `/api/v1/events` behind `NEXT_PUBLIC_ENABLE_SSE=true` and uses tab-aware polling when disabled to avoid 404 console spam against current backend.
+  - `frontend/src/features/console/{queries,overview-view,operations-views,incident-detail-view,governance-views}.tsx`, `frontend/src/features/topology/topology-graph.tsx`, `frontend/src/features/shared/data-source-banner.tsx`, `frontend/src/components/shell/top-bar.tsx` — Added live incident lifecycle controls (confirm/decline attribution, propose plan, execute approved action with UUID idempotency key, verify recovery, close incident) and null-safe rendering.
+  - `frontend/src/lib/{mock-data,mock-adapter}.ts` & `frontend/.env.example` — Added matching mock lifecycle handlers and documented `BASE_API__URL` / `NEXT_PUBLIC_ENABLE_SSE`.
+- **Verification**:
+  - `npx next typegen` (exit 0), `npx tsc --noEmit` (exit 0), `npm run lint` (exit 0), `npm run build` (exit 0, 20/20 routes including `/api/backend/[...path]`).
+
 ## [2026-12-04] — Table Cell Wrapping & Column Boundary Fix
 - **Root cause**: `TableCell` in `src/components/ui/table.tsx` enforced `whitespace-nowrap`, causing long summaries, routes, and user-agent strings to overflow past `max-w-*` bounds into adjacent columns.
 - **Changed**:

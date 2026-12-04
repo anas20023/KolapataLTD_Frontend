@@ -113,18 +113,22 @@ export function ServicesSloView() {
                   {slo.service_id}
                 </CardTitle>
                 <Badge variant="outline" className="font-mono text-[11px] tabular-nums">
-                  Budget left: {slo.remaining_budget_pct.toFixed(1)}%
+                  Budget left:{" "}
+                  {slo.remaining_budget_pct !== null
+                    ? `${slo.remaining_budget_pct.toFixed(1)}%`
+                    : "—"}
                 </Badge>
               </div>
               <CardDescription className="text-xs">
                 Raw SLI {formatPercent(slo.raw_sli, 2)} · Corrected SLI{" "}
-                {formatPercent(slo.corrected_sli, 2)} ({slo.numerator_good.toLocaleString()}/
-                {slo.denominator_total.toLocaleString()})
+                {formatPercent(slo.corrected_sli, 2)} (
+                {slo.numerator_good !== null ? slo.numerator_good.toLocaleString() : "—"}/
+                {slo.denominator_total !== null ? slo.denominator_total.toLocaleString() : "—"})
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-3 text-xs">
               <div className="space-y-1">
-                <Progress value={slo.remaining_budget_pct} className="h-1.5" />
+                <Progress value={slo.remaining_budget_pct ?? 0} className="h-1.5" />
               </div>
 
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
@@ -163,7 +167,7 @@ export function ServicesSloView() {
                     >
                       <span>{ex.kind}</span>
                       <span className="font-mono text-foreground tabular-nums">
-                        {ex.count.toLocaleString()} (without:{" "}
+                        {ex.count !== null ? ex.count.toLocaleString() : "—"} (without:{" "}
                         {formatPercent(ex.counterfactual_sli, 2)})
                       </span>
                     </div>
@@ -202,10 +206,12 @@ export function ServicesSloView() {
                       <TierBadge tier={s.tier} />
                     </TableCell>
                     <TableCell className="text-right font-mono text-xs tabular-nums">
-                      {s.replicas_ready}/{s.replicas_desired}
+                      {s.replicas_ready !== null && s.replicas_desired !== null
+                        ? `${s.replicas_ready}/${s.replicas_desired}`
+                        : "—"}
                     </TableCell>
                     <TableCell className="text-right font-mono text-xs tabular-nums">
-                      {s.request_rate_rps}
+                      {s.request_rate_rps ?? "—"}
                     </TableCell>
                     <TableCell className="text-right font-mono text-xs tabular-nums">
                       {s.edge_member ? formatPercent(s.user_visible_error_rate, 2) : "N/A"}

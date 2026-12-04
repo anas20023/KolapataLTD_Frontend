@@ -156,7 +156,7 @@ export function TopBar() {
               <div className="hidden items-center gap-1.5 rounded-md border border-border px-2 py-1 text-[11px] text-muted-foreground sm:flex">
                 <Activity
                   className={`size-3 ${
-                    streamState === "connected"
+                    streamState === "connected" || (!platformError && streamState === "polling")
                       ? "text-status-verified"
                       : streamState === "mock"
                         ? "text-status-info"
@@ -172,7 +172,7 @@ export function TopBar() {
                       ? "Mock Adapter"
                       : streamState === "connected"
                         ? "SSE Live"
-                        : "Reconnecting"}
+                        : "Live (Ready)"}
                 </span>
               </div>
             }

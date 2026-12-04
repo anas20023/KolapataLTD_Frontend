@@ -140,3 +140,27 @@ Append date, changed paths, commands with exit codes, actual results and next ph
   - `npm run lint` → exit 0
   - `npm run build` → exit 0 (19/19 routes built)
 - **Next phase**: Complete `02-api-state` OpenAPI freeze & unit tests, then refine `03-overview-incidents` through `07-integration-tests`.
+
+### 2026-12-04 — Backend FastAPI Envelope Integration & `BASE_API__URL` Proxy
+- **Changed / added paths**:
+  - `frontend/src/app/api/backend/[...path]/route.ts` (new)
+  - `frontend/src/lib/{api,events,backend-adapter,mock-data,mock-adapter}.ts`
+  - `frontend/src/types/api.ts`, `frontend/.env.example`
+  - `frontend/src/features/console/{queries,overview-view,operations-views,incident-detail-view,governance-views}.tsx`
+  - `frontend/src/features/topology/topology-graph.tsx`, `frontend/src/features/shared/data-source-banner.tsx`
+  - `frontend/src/components/shell/top-bar.tsx`, `frontend/changelog.md`
+- **Commands & results**:
+  - `npx next typegen` → exit 0
+  - `npx tsc --noEmit` → exit 0
+  - `npm run lint` → exit 0
+  - `npm run build` → exit 0 (20/20 routes built, including `/api/backend/[...path]`)
+- **Note**: `backend/` was read-only and unmodified. Set `BASE_API__URL=http://127.0.0.1:8000` (or `NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:8000/api/v1`) and `NEXT_PUBLIC_MOCK_MODE=false` in `frontend/.env` to switch from mock mode to live FastAPI.
+- **Next phase**: Complete `02-api-state` OpenAPI freeze & unit tests, then refine `03-overview-incidents` through `07-integration-tests`.
+
+### 2026-12-04 — Switch `frontend/.env` to Live Backend Mode
+- **Changed / added paths**:
+  - `frontend/.env` (`NEXT_PUBLIC_MOCK_MODE=false`)
+  - `frontend/changelog.md`
+- **Verification**:
+  - `https://zqk6gw6k-8081.inc1.devtunnels.ms/health/ready` → `{"success":true,"data":{"status":"ready"}}`
+- **Next phase**: Complete `02-api-state` OpenAPI freeze & unit tests, then refine `03-overview-incidents` through `07-integration-tests`.

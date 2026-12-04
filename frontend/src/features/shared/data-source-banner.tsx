@@ -43,7 +43,7 @@ export function DataSourceBanner({
             Rendering Kolapata Pay fixture snapshots via{" "}
             <code className="font-mono text-[11px]">src/lib/mock-adapter.ts</code>. Set{" "}
             <code className="font-mono text-[11px]">NEXT_PUBLIC_MOCK_MODE=false</code> to
-            bind the FastAPI backend.
+            bind FastAPI (<code className="font-mono text-[11px]">BASE_API__URL</code>).
           </span>
         </div>
         <Badge variant="outline" className="font-mono text-[10px]">
@@ -81,6 +81,10 @@ export function SeverityBadge({ severity }: { severity: Severity }) {
     },
     "SEV-3": {
       className: "border-status-info/50 bg-status-info/10 text-status-info",
+      Icon: Info,
+    },
+    UNATTRIBUTED: {
+      className: "border-border bg-muted/40 text-muted-foreground",
       Icon: Info,
     },
   };

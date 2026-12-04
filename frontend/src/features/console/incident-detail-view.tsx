@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import Link from "next/link";
 import {
   Activity,
@@ -11,12 +12,15 @@ import {
   History,
   LayoutList,
   PauseCircle,
+  Play,
   Search,
   ShieldCheck,
   SkipForward,
   Wrench,
 } from "lucide-react";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import {
   Card,
   CardContent,
@@ -26,8 +30,18 @@ import {
 } from "@/components/ui/card";
 import { ErrorState, LoadingState } from "@/components/ui/state-blocks";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { useHistoryQuery, useIncidentDetailQuery } from "@/features/console/queries";
+import {
+  useClosureMutation,
+  useExecuteActionMutation,
+  useHistoryQuery,
+  useIncidentAttributionMutation,
+  useIncidentDetailQuery,
+  useIncidentPlanMutation,
+  useVerificationMutation,
+} from "@/features/console/queries";
 import { DataSourceBanner, SeverityBadge } from "@/features/shared/data-source-banner";
+import { ApiError } from "@/lib/api";
+import { useSession } from "@/lib/auth-client";
 import { formatBstDateTime, formatPercent } from "@/lib/format";
 import type { IncidentStageResult } from "@/types/api";
 
@@ -41,8 +55,20 @@ function stageIcon(status: IncidentStageResult["status"]) {
 }
 
 export function IncidentDetailView({ id }: { id: string }) {
+  const { data: session } = useSession();
+  const actor = session?.user?.email ?? "sre-demo";
+
   const detailQuery = useIncidentDetailQuery(id);
   const historyQuery = useHistoryQuery(id);
+
+  const attributionMutation = useIncidentAttributionMutation(id);
+  const planMutation = useIncidentPlanMutation(id);
+  const executeMutation = useExecuteActionMutation(id);
+  const verifyMutation = useVerificationMutation(id);
+  const closureMutation = useClosureMutation(id);
+
+  const [commandError, setCommandError] = useState<string | null>(null);
+  const [commandSuccess, setCommandSuccess] = useState<string | null>(null);
 
   if (detailQuery.isLoading) {
     return <LoadingState label={`Loading incident ${id}...`} rows={6} />;
@@ -64,6 +90,24 @@ export function IncidentDetailView({ id }: { id: string }) {
 
   const inc = detailQuery.data;
   const history = historyQuery.data?.items ?? [];
+  const primaryCandidate = inc.attribution.candidates[0];
+
+  async function runCommand(label: string, fn: () => Promise<unknown>) {
+    setCommandError(null);
+    setCommandSuccess(null);
+    try {
+      const res = await fn();
+      setCommandSuccess(`${label} succeeded${res ? `: ${JSON.stringify(res)}` : "."}`);
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setCommandError(
+          `${err.status} ${err.code}: ${err.message}${err.detail ? ` — ${err.detail}` : ""}`
+        );
+      } else {
+        setCommandError(err instanceof Error ? err.message : "Command failed.");
+      }
+    }
+  }
 
   return (
     <div className="space-y-5">
@@ -92,7 +136,9 @@ export function IncidentDetailView({ id }: { id: string }) {
               </Badge>
             </div>
             <p className="text-sm text-foreground">{inc.summary}</p>
-            <p className="text-xs text-muted-foreground">{inc.severity_reason}</p>
+            {inc.severity_reason ? (
+              <p className="text-xs text-muted-foreground">{inc.severity_reason}</p>
+            ) : null}
           </div>
           <div className="inline-flex items-center gap-1 font-mono text-xs text-muted-foreground tabular-nums">
             <Clock className="size-3" aria-hidden="true" />
@@ -102,6 +148,22 @@ export function IncidentDetailView({ id }: { id: string }) {
       </div>
 
       <DataSourceBanner />
+
+      {commandError ? (
+        <Alert variant="destructive">
+          <AlertTriangle className="size-4" aria-hidden="true" />
+          <AlertTitle className="text-xs font-semibold">Command Rejected</AlertTitle>
+          <AlertDescription className="text-xs">{commandError}</AlertDescription>
+        </Alert>
+      ) : null}
+
+      {commandSuccess ? (
+        <Alert className="border-status-verified/40 bg-status-verified/10">
+          <CheckCircle2 className="size-4 text-status-verified" aria-hidden="true" />
+          <AlertTitle className="text-xs font-semibold">Command Recorded</AlertTitle>
+          <AlertDescription className="font-mono text-xs">{commandSuccess}</AlertDescription>
+        </Alert>
+      ) : null}
 
       <Card>
         <CardHeader className="pb-2">
@@ -157,10 +219,16 @@ export function IncidentDetailView({ id }: { id: string }) {
             <CardHeader>
               <CardTitle className="flex items-center gap-2 text-sm">
                 <Activity className="size-4 text-primary" aria-hidden="true" />
-                Impact &amp; Retry Amplification
+                Impact &amp; Blast Radius
               </CardTitle>
             </CardHeader>
             <CardContent className="space-y-2 text-xs">
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">Blast Radius</span>
+                <span className="font-mono">
+                  {inc.blast_radius.length > 0 ? inc.blast_radius.join(", ") : "—"}
+                </span>
+              </div>
               <div className="flex justify-between">
                 <span className="text-muted-foreground">Edge Error Rate</span>
                 <span className="font-mono tabular-nums">
@@ -171,12 +239,6 @@ export function IncidentDetailView({ id }: { id: string }) {
                 <span className="text-muted-foreground">Internal Error Rate</span>
                 <span className="font-mono tabular-nums">
                   {formatPercent(inc.impact.internal_error_rate, 2)}
-                </span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-muted-foreground">Attempts / Failed Request</span>
-                <span className="font-mono tabular-nums">
-                  {inc.impact.attempts_per_failed_request ?? "—"}
                 </span>
               </div>
               <div className="flex justify-between">
@@ -192,33 +254,37 @@ export function IncidentDetailView({ id }: { id: string }) {
             <CardHeader>
               <CardTitle className="flex items-center gap-2 text-sm">
                 <Gauge className="size-4 text-primary" aria-hidden="true" />
-                SLO &amp; Exclusions
+                SLO &amp; Error Budget
               </CardTitle>
             </CardHeader>
             <CardContent className="space-y-2 text-xs">
               <div className="flex justify-between">
-                <span className="text-muted-foreground">Raw SLI</span>
+                <span className="text-muted-foreground">Budget Consumed / Remaining</span>
                 <span className="font-mono tabular-nums">
-                  {formatPercent(inc.slo.raw_sli, 2)}
+                  {formatPercent(inc.error_budget_consumed, 2)} /{" "}
+                  {formatPercent(inc.error_budget_remaining, 2)}
                 </span>
               </div>
               <div className="flex justify-between">
-                <span className="text-muted-foreground">Corrected SLI</span>
+                <span className="text-muted-foreground">Raw / Corrected SLI</span>
                 <span className="font-mono tabular-nums">
-                  {formatPercent(inc.slo.corrected_sli, 2)}
+                  {formatPercent(inc.slo.raw_sli, 2)} / {formatPercent(inc.slo.corrected_sli, 2)}
                 </span>
               </div>
               <div className="flex justify-between">
                 <span className="text-muted-foreground">Numerator / Denominator</span>
                 <span className="font-mono tabular-nums">
-                  {inc.slo.numerator_good.toLocaleString()} /{" "}
-                  {inc.slo.denominator_total.toLocaleString()}
+                  {inc.slo.numerator_good !== null ? inc.slo.numerator_good.toLocaleString() : "—"}{" "}
+                  /{" "}
+                  {inc.slo.denominator_total !== null
+                    ? inc.slo.denominator_total.toLocaleString()
+                    : "—"}
                 </span>
               </div>
               <div className="flex justify-between">
                 <span className="text-muted-foreground">Excluded Canary / Shed</span>
                 <span className="font-mono tabular-nums">
-                  {inc.slo.excluded_canary} / {inc.slo.excluded_shed}
+                  {inc.slo.excluded_canary ?? "—"} / {inc.slo.excluded_shed ?? "—"}
                 </span>
               </div>
             </CardContent>
@@ -239,7 +305,7 @@ export function IncidentDetailView({ id }: { id: string }) {
                 </div>
                 <CardDescription className="text-xs">{c.summary}</CardDescription>
               </CardHeader>
-              <CardContent className="space-y-2 text-xs">
+              <CardContent className="space-y-3 text-xs">
                 <div>
                   <span className="text-muted-foreground">Field: </span>
                   <code className="font-mono">{c.field}</code> ({c.previous_value} →{" "}
@@ -249,10 +315,12 @@ export function IncidentDetailView({ id }: { id: string }) {
                   <span className="text-muted-foreground">Mechanism: </span>
                   {c.mechanism}
                 </div>
-                <div>
-                  <span className="text-muted-foreground">Supporting IDs: </span>
-                  <span className="font-mono">{c.support_ids.join(", ")}</span>
-                </div>
+                {c.support_ids.length > 0 ? (
+                  <div>
+                    <span className="text-muted-foreground">Supporting IDs: </span>
+                    <span className="font-mono">{c.support_ids.join(", ")}</span>
+                  </div>
+                ) : null}
                 {c.ruled_out.length > 0 ? (
                   <div>
                     <span className="text-muted-foreground">Ruled out: </span>
@@ -263,12 +331,137 @@ export function IncidentDetailView({ id }: { id: string }) {
                     </ul>
                   </div>
                 ) : null}
+                <div className="flex flex-wrap gap-2 border-t border-border pt-3">
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={attributionMutation.isPending}
+                    onClick={() =>
+                      void runCommand("Confirm attribution", () =>
+                        attributionMutation.mutateAsync({
+                          decision: "confirm",
+                          object_kind: c.object_kind,
+                          object_name: c.object_name,
+                          field: c.field ?? undefined,
+                          previous_value: c.previous_value ?? undefined,
+                          current_value: c.current_value ?? undefined,
+                          change_event: c.change_id ?? undefined,
+                          ruled_out: c.ruled_out,
+                          actor,
+                        })
+                      )
+                    }
+                  >
+                    Confirm Attribution
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={attributionMutation.isPending}
+                    onClick={() =>
+                      void runCommand("Decline attribution", () =>
+                        attributionMutation.mutateAsync({
+                          decision: "decline",
+                          actor,
+                          rationale: "Operator requested further review",
+                        })
+                      )
+                    }
+                  >
+                    Decline &amp; Request Review
+                  </Button>
+                </div>
               </CardContent>
             </Card>
           ))}
         </TabsContent>
 
         <TabsContent value="plan" className="space-y-4">
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2 text-sm">
+                <Play className="size-4 text-primary" aria-hidden="true" />
+                Incident Lifecycle Controls
+              </CardTitle>
+              <CardDescription className="text-xs">
+                Deterministic backend state transitions &amp; idempotent action execution
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={planMutation.isPending}
+                onClick={() =>
+                  void runCommand("Propose plan", () =>
+                    planMutation.mutateAsync({
+                      ladder_level: "roll_back",
+                      action: "roll_back",
+                      target:
+                        primaryCandidate?.target_id ?? "DestinationRule/ledger-service",
+                      actor,
+                    })
+                  )
+                }
+              >
+                Propose Rollback Plan
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                disabled={executeMutation.isPending}
+                onClick={() =>
+                  void runCommand("Execute action", () =>
+                    executeMutation.mutateAsync({
+                      action: "roll_back",
+                      target:
+                        primaryCandidate?.target_id ?? "DestinationRule/ledger-service",
+                      actor,
+                      approved: true,
+                    })
+                  )
+                }
+              >
+                Execute Approved Rollback
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={verifyMutation.isPending}
+                onClick={() =>
+                  void runCommand("Record verification", () =>
+                    verifyMutation.mutateAsync({
+                      recovered: true,
+                      actor,
+                      note: "Edge SLI verified recovered in console",
+                    })
+                  )
+                }
+              >
+                Verify Recovery
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={closureMutation.isPending}
+                onClick={() =>
+                  void runCommand("Close incident", () =>
+                    closureMutation.mutateAsync({
+                      actor,
+                      budget_consumed: inc.error_budget_consumed,
+                    })
+                  )
+                }
+              >
+                Close Incident
+              </Button>
+            </CardContent>
+          </Card>
+
           {inc.plan ? (
             <Card>
               <CardHeader>
@@ -334,7 +527,10 @@ export function IncidentDetailView({ id }: { id: string }) {
                 </div>
                 <p className="text-muted-foreground">{evt.summary}</p>
                 <span className="font-mono text-[11px] text-muted-foreground">
-                  Actor: {evt.actor} · Evidence: {evt.evidence_ids.join(", ")}
+                  Actor: {evt.actor}
+                  {evt.evidence_ids.length > 0
+                    ? ` · Evidence: ${evt.evidence_ids.join(", ")}`
+                    : ""}
                 </span>
               </CardContent>
             </Card>

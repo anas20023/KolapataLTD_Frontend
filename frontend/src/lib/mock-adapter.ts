@@ -24,7 +24,8 @@ const executedIdempotencyKeys = new Map<string, unknown>();
 
 function parseUrl(path: string): { pathname: string; searchParams: URLSearchParams } {
   const url = new URL(path, "http://mock.local");
-  return { pathname: url.pathname, searchParams: url.searchParams };
+  const normalized = url.pathname.replace(/^\/api\/v1/, "") || "/";
+  return { pathname: normalized, searchParams: url.searchParams };
 }
 
 export async function handleMockRequest<T>(
@@ -193,14 +194,81 @@ export async function handleMockRequest<T>(
   }
 
   if (method === "POST" && pathname.endsWith("/actions")) {
+    const incidentId = pathname.split("/")[2];
     const body = (options.body ?? {}) as { idempotency_key?: string; action_id?: string };
     const key = body.idempotency_key || "default-key";
     if (executedIdempotencyKeys.has(key)) {
-      return { ...(executedIdempotencyKeys.get(key) as object), replayed: true } as T;
+      return { replayed: true, result: executedIdempotencyKeys.get(key) } as T;
     }
-    const result = { action_id: body.action_id || "ACT-MOCK", status: "executed", replayed: false };
+    const result = { action_id: body.action_id || "ACT-MOCK", status: "applied" };
     executedIdempotencyKeys.set(key, result);
-    return result as T;
+    incidentsState = incidentsState.map((inc) =>
+      inc.id === incidentId ? { ...inc, status: "VERIFYING", version: inc.version + 1 } : inc
+    );
+    return { replayed: false, result } as T;
+  }
+
+  if (method === "POST" && pathname.endsWith("/attribution")) {
+    const incidentId = pathname.split("/")[2];
+    const body = (options.body ?? {}) as { decision?: string; actor?: string };
+    const nextStatus = body.decision === "decline" ? "NEEDS_REVIEW" : "ATTRIBUTED";
+    const nextReview = body.decision === "decline" ? "HUMAN_DECLINED" : "HUMAN_CONFIRMED";
+    incidentsState = incidentsState.map((inc) =>
+      inc.id === incidentId
+        ? { ...inc, status: nextStatus, review_status: nextReview, version: inc.version + 1 }
+        : inc
+    );
+    return { status: nextStatus, review_status: nextReview } as T;
+  }
+
+  if (method === "POST" && pathname.endsWith("/plans")) {
+    const incidentId = pathname.split("/")[2];
+    incidentsState = incidentsState.map((inc) =>
+      inc.id === incidentId
+        ? { ...inc, status: "AWAITING_APPROVAL", version: inc.version + 1 }
+        : inc
+    );
+    return { plan_id: `PLAN-MOCK`, incident_status: "AWAITING_APPROVAL" } as T;
+  }
+
+  if (method === "POST" && pathname.endsWith("/verification")) {
+    const incidentId = pathname.split("/")[2];
+    const body = (options.body ?? {}) as { recovered?: boolean };
+    const nextStatus = body.recovered ? "VERIFYING" : "PLANNING";
+    incidentsState = incidentsState.map((inc) =>
+      inc.id === incidentId
+        ? {
+            ...inc,
+            status: nextStatus,
+            verification: body.recovered
+              ? {
+                  cause_removed: true,
+                  symptom_resolved: true,
+                  hold_seconds_remaining: 0,
+                  summary: "Mock verification recorded.",
+                }
+              : inc.verification,
+            version: inc.version + 1,
+          }
+        : inc
+    );
+    return { recovered: Boolean(body.recovered), incident_status: nextStatus } as T;
+  }
+
+  if (method === "POST" && pathname.endsWith("/closure")) {
+    const incidentId = pathname.split("/")[2];
+    const target = incidentsState.find((i) => i.id === incidentId);
+    if (!target?.verification?.symptom_resolved) {
+      throw new ApiError(409, {
+        error: "VERIFICATION_FAILED",
+        message: "A verification must be recorded before closure.",
+        detail: "Run Verify Recovery first.",
+      });
+    }
+    incidentsState = incidentsState.map((inc) =>
+      inc.id === incidentId ? { ...inc, status: "RESOLVED", version: inc.version + 1 } : inc
+    );
+    return { status: "RESOLVED", error_budget_consumed: target.error_budget_consumed } as T;
   }
 
   throw new ApiError(404, {

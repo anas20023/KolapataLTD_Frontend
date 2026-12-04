@@ -49,9 +49,11 @@ import {
 } from "@/features/console/queries";
 import { DataSourceBanner } from "@/features/shared/data-source-banner";
 import { ApiError } from "@/lib/api";
+import { useSession } from "@/lib/auth-client";
 import { formatBstDateTime } from "@/lib/format";
 
 export function ApprovalsView() {
+  const { data: session } = useSession();
   const approvalsQuery = useApprovalsQuery();
   const decisionMutation = useApprovalDecisionMutation();
   const [rationales, setRationales] = useState<Record<string, string>>({});
@@ -65,15 +67,18 @@ export function ApprovalsView() {
 
   async function submitDecision(
     incidentId: string,
+    planId: string,
     approvalId: string,
-    decision: "approved" | "rejected"
+    decision: "approve" | "reject"
   ) {
     setConflictBanner(null);
     try {
       await decisionMutation.mutateAsync({
         incidentId,
+        planId,
         approvalId,
         decision,
+        actor: session?.user?.email ?? "sre-demo",
         rationale: rationales[approvalId] || `Operator ${decision} in console`,
       });
     } catch (err) {
@@ -188,7 +193,9 @@ export function ApprovalsView() {
                           apr.status === "approved" ||
                           apr.status === "blocked"
                         }
-                        onClick={() => void submitDecision(apr.incident_id, apr.id, "approved")}
+                        onClick={() =>
+                          void submitDecision(apr.incident_id, apr.plan_id, apr.id, "approve")
+                        }
                       >
                         <Check className="size-3.5" aria-hidden="true" />
                         Approve
@@ -198,7 +205,9 @@ export function ApprovalsView() {
                         variant="outline"
                         size="sm"
                         disabled={decisionMutation.isPending || apr.status === "rejected"}
-                        onClick={() => void submitDecision(apr.incident_id, apr.id, "rejected")}
+                        onClick={() =>
+                          void submitDecision(apr.incident_id, apr.plan_id, apr.id, "reject")
+                        }
                       >
                         <X className="size-3.5" aria-hidden="true" />
                         Reject
@@ -502,7 +511,8 @@ export function PlatformView() {
               <Activity className="size-3.5 text-status-verified" aria-hidden="true" />
             </CardDescription>
             <CardTitle className="font-mono text-xl tabular-nums">
-              {p.worker_heartbeat_age_s}s / {p.queue_depth}
+              {p.worker_heartbeat_age_s !== null ? `${p.worker_heartbeat_age_s}s` : "—"} /{" "}
+              {p.queue_depth ?? "—"}
             </CardTitle>
           </CardHeader>
         </Card>

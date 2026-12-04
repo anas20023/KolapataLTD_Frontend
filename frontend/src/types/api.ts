@@ -1,7 +1,9 @@
-// Provisional TypeScript contracts aligned with shared/API_CONTRACT.md and pset_final-main/docs/API.md.
-// Replace or re-export from src/types/api.generated.ts once backend OpenAPI is frozen.
+// Frontend view DTOs + raw backend envelope/response contracts aligned with:
+// - backend/src/cha_bagan/adapters/api.py
+// - backend/src/cha_bagan/adapters/api_schemas.py
+// - backend/docs/postman/cha-bagan-ops-ai.postman_collection.json
 
-export type Severity = "SEV-1" | "SEV-2" | "SEV-3";
+export type Severity = "SEV-1" | "SEV-2" | "SEV-3" | "UNATTRIBUTED";
 
 export type IncidentStatus =
   | "DETECTED"
@@ -26,6 +28,119 @@ export type AutonomyLevel = "L0" | "L1" | "L2" | "L3";
 
 export type DataSourceKind = "mock" | "fixture" | "live" | "degraded";
 
+// Standardized backend envelope ({ success, data, meta, error })
+export interface BackendPaginationMeta {
+  page?: number | null;
+  page_size: number;
+  total_items?: number | null;
+  total_pages?: number | null;
+  has_next: boolean;
+  has_previous: boolean;
+  next_cursor?: string | null;
+}
+
+export interface BackendApiMeta {
+  request_id: string;
+  timestamp: string;
+  api_version: string;
+  pagination?: BackendPaginationMeta | null;
+}
+
+export interface BackendErrorDetail {
+  field?: string;
+  issue?: string;
+  type?: string;
+  [key: string]: unknown;
+}
+
+export interface BackendErrorBody {
+  code: string;
+  message: string;
+  details: BackendErrorDetail[];
+}
+
+export interface BackendEnvelope<T> {
+  success: boolean;
+  data: T;
+  meta: BackendApiMeta;
+  error: BackendErrorBody | null;
+}
+
+export interface BackendServicesPayload {
+  edge_service: string | null;
+  edge_path_services: string[];
+  off_path_services: string[];
+}
+
+export interface BackendSloPayload {
+  slo?: {
+    edge_service?: string;
+    objective?: number;
+    page_threshold?: number;
+    windows?: Array<Record<string, unknown>>;
+    exclusions?: Record<string, unknown> | Array<Record<string, unknown>>;
+    [key: string]: unknown;
+  };
+  [key: string]: unknown;
+}
+
+export interface BackendObservationRow {
+  id: string;
+  kind: "metric" | "log" | "span";
+  service: string;
+  timestamp: string;
+  payload: Record<string, unknown>;
+}
+
+export interface BackendRevisionRow {
+  id: string;
+  repository: string;
+  path: string;
+  object_kind: string;
+  object_name: string;
+  field: string;
+  previous_value: string;
+  current_value: string;
+  commit_sha: string;
+  author: string;
+  committed_at: string;
+  message: string;
+  is_emergency: boolean;
+}
+
+export interface BackendIncidentSummary {
+  id: string;
+  summary: string;
+  severity: Severity;
+  status: IncidentStatus;
+  error_budget_consumed: number;
+}
+
+export interface BackendIncidentDetail extends BackendIncidentSummary {
+  severity_reason: string;
+  attributed_cause: {
+    object_kind?: string;
+    object_name?: string;
+    field?: string;
+    previous_value?: string;
+    current_value?: string;
+    change_event?: string;
+    failure_mode?: string;
+    ruled_out?: string[];
+  } | null;
+  blast_radius: string[];
+  error_budget_remaining: number;
+}
+
+export interface BackendHistoryRow {
+  id: string;
+  entity_id: string;
+  event_type: string;
+  actor: string;
+  timestamp: string;
+  note: string;
+}
+
 export interface ApiErrorBody {
   error: string;
   message: string;
@@ -38,6 +153,7 @@ export interface PaginatedResponse<T> {
   total: number;
   next_cursor: string | null;
   source: DataSourceKind;
+  pagination?: BackendPaginationMeta | null;
 }
 
 export interface ServiceDto {
@@ -46,19 +162,19 @@ export interface ServiceDto {
   owner: string;
   tier: "edge" | "core" | "off-edge";
   edge_member: boolean;
-  replicas_ready: number;
-  replicas_desired: number;
-  request_rate_rps: number;
+  replicas_ready: number | null;
+  replicas_desired: number | null;
+  request_rate_rps: number | null;
   user_visible_error_rate: number | null;
   internal_error_rate: number | null;
   burn_1h: number | null;
   burn_6h: number | null;
-  excluded_count: number;
-  readiness: "ready" | "degraded" | "down";
+  excluded_count: number | null;
+  readiness: "ready" | "degraded" | "down" | "unknown";
 }
 
 export interface SloWindowDto {
-  window: "1h/5m" | "6h/30m" | "24h/2h" | "3d/6h";
+  window: string;
   burn_rate: number | null;
   threshold: number;
   sufficient_data: boolean;
@@ -68,14 +184,14 @@ export interface SloWindowDto {
 export interface SloServiceDto {
   service_id: string;
   objective: number;
-  remaining_budget_pct: number;
+  remaining_budget_pct: number | null;
   raw_sli: number | null;
   corrected_sli: number | null;
-  numerator_good: number;
-  denominator_total: number;
+  numerator_good: number | null;
+  denominator_total: number | null;
   exclusions: {
     kind: string;
-    count: number;
+    count: number | null;
     counterfactual_sli: number | null;
   }[];
   windows: SloWindowDto[];
@@ -125,24 +241,27 @@ export interface IncidentSummaryDto {
   affected_route: string;
   cause_vs_symptom: string;
   owner: string;
-  alert_count: number;
+  alert_count: number | null;
+  error_budget_consumed: number;
   source: DataSourceKind;
-  detected_at: string;
-  updated_at: string;
+  detected_at: string | null;
+  updated_at: string | null;
 }
 
 export interface IncidentDetailDto extends IncidentSummaryDto {
   run_id: string;
   autonomy: AutonomyLevel;
+  blast_radius: string[];
+  error_budget_remaining: number;
   stage_results: IncidentStageResult[];
   slo: {
     raw_sli: number | null;
     corrected_sli: number | null;
-    numerator_good: number;
-    denominator_total: number;
+    numerator_good: number | null;
+    denominator_total: number | null;
     burn_1h: number | null;
-    excluded_canary: number;
-    excluded_shed: number;
+    excluded_canary: number | null;
+    excluded_shed: number | null;
   };
   impact: {
     affected_journeys: string[];
@@ -150,8 +269,8 @@ export interface IncidentDetailDto extends IncidentSummaryDto {
     affected_pods: string[];
     edge_error_rate: number | null;
     internal_error_rate: number | null;
-    retry_attempts: number;
-    failed_attempts: number;
+    retry_attempts: number | null;
+    failed_attempts: number | null;
     attempts_per_failed_request: number | null;
     load_amplification: number | null;
   };
@@ -205,6 +324,8 @@ export interface ObservationDto {
 export interface RevisionDto {
   id: string;
   source: "git" | "gitops" | "k8s_audit" | "feature_flag";
+  repository?: string;
+  path?: string;
   object_kind: string;
   object_name: string;
   author: string;
@@ -223,8 +344,8 @@ export interface TopologyNodeDto {
   id: string;
   label: string;
   tier: "edge" | "core" | "off-edge";
-  status: "healthy" | "degraded" | "critical";
-  rps: number;
+  status: "healthy" | "degraded" | "critical" | "unknown";
+  rps: number | null;
   error_rate: number | null;
 }
 
@@ -233,7 +354,7 @@ export interface TopologyEdgeDto {
   source: string;
   target: string;
   protocol: string;
-  rps: number;
+  rps: number | null;
   note?: string;
 }
 
@@ -307,10 +428,10 @@ export interface PlatformStatusDto {
   autonomy: AutonomyLevel;
   kill_switch_engaged: boolean;
   api_instances: { id: string; status: "ready" | "down" }[];
-  worker_heartbeat_age_s: number;
-  queue_depth: number;
-  collector_status: "healthy" | "degraded";
-  llm_adapter_status: "healthy" | "degraded" | "rules-fallback";
+  worker_heartbeat_age_s: number | null;
+  queue_depth: number | null;
+  collector_status: "healthy" | "degraded" | "unknown";
+  llm_adapter_status: "healthy" | "degraded" | "rules-fallback" | "unknown";
   updated_at: string;
 }
 

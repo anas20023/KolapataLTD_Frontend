@@ -1,45 +1,34 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { apiFetch } from "@/lib/api";
+import { apiFetch, createIdempotencyKey, isMockModeEnabled } from "@/lib/api";
+import {
+  fetchAgentRuns,
+  fetchAlerts,
+  fetchApprovals,
+  fetchHistory,
+  fetchIncidentDetail,
+  fetchIncidents,
+  fetchObservations,
+  fetchPlatformStatus,
+  fetchRevisions,
+  fetchScenarios,
+  fetchServices,
+  fetchSlo,
+  fetchTopology,
+} from "@/lib/backend-adapter";
 import { queryKeys } from "@/lib/query-keys";
-import type {
-  AgentRunDto,
-  AlertDto,
-  ApprovalDto,
-  HistoryEventDto,
-  IncidentDetailDto,
-  IncidentSummaryDto,
-  ObservationDto,
-  PaginatedResponse,
-  PlatformStatusDto,
-  RevisionDto,
-  ScenarioDto,
-  ServiceDto,
-  SloServiceDto,
-  TopologyDto,
-} from "@/types/api";
-
-function buildQueryString(params: Record<string, string | undefined>): string {
-  const qs = new URLSearchParams();
-  for (const [k, v] of Object.entries(params)) {
-    if (v) qs.set(k, v);
-  }
-  const encoded = qs.toString();
-  return encoded ? `?${encoded}` : "";
-}
+import type { AutonomyLevel, PlatformStatusDto } from "@/types/api";
 
 export function useServicesQuery() {
   return useQuery({
     queryKey: queryKeys.services,
-    queryFn: ({ signal }) =>
-      apiFetch<PaginatedResponse<ServiceDto>>("/services", { signal }),
+    queryFn: ({ signal }) => fetchServices(signal),
   });
 }
 
 export function useSloQuery(serviceId?: string) {
   return useQuery({
     queryKey: queryKeys.slo(serviceId),
-    queryFn: ({ signal }) =>
-      apiFetch<PaginatedResponse<SloServiceDto>>("/slo", { signal }),
+    queryFn: ({ signal }) => fetchSlo(signal),
   });
 }
 
@@ -50,23 +39,14 @@ export function useIncidentsQuery(filters?: {
 }) {
   return useQuery({
     queryKey: queryKeys.incidents(filters),
-    queryFn: ({ signal }) =>
-      apiFetch<PaginatedResponse<IncidentSummaryDto>>(
-        `/incidents${buildQueryString({
-          severity: filters?.severity,
-          status: filters?.status,
-          service: filters?.service,
-        })}`,
-        { signal }
-      ),
+    queryFn: ({ signal }) => fetchIncidents(filters, signal),
   });
 }
 
 export function useIncidentDetailQuery(id: string) {
   return useQuery({
     queryKey: queryKeys.incidentDetail(id),
-    queryFn: ({ signal }) =>
-      apiFetch<IncidentDetailDto>(`/incidents/${encodeURIComponent(id)}`, { signal }),
+    queryFn: ({ signal }) => fetchIncidentDetail(id, signal),
     enabled: Boolean(id),
   });
 }
@@ -74,82 +54,63 @@ export function useIncidentDetailQuery(id: string) {
 export function useObservationsQuery(filters?: { kind?: string; service?: string }) {
   return useQuery({
     queryKey: queryKeys.observations(filters),
-    queryFn: ({ signal }) =>
-      apiFetch<PaginatedResponse<ObservationDto>>(
-        `/observations${buildQueryString({
-          kind: filters?.kind,
-          service: filters?.service,
-        })}`,
-        { signal }
-      ),
+    queryFn: ({ signal }) => fetchObservations(filters, signal),
   });
 }
 
 export function useRevisionsQuery(source?: string) {
   return useQuery({
     queryKey: queryKeys.revisions(source),
-    queryFn: ({ signal }) =>
-      apiFetch<PaginatedResponse<RevisionDto>>(
-        `/revisions${buildQueryString({ source })}`,
-        { signal }
-      ),
+    queryFn: ({ signal }) => fetchRevisions(source, signal),
   });
 }
 
 export function useTopologyQuery() {
   return useQuery({
     queryKey: queryKeys.topology,
-    queryFn: ({ signal }) => apiFetch<TopologyDto>("/topology", { signal }),
+    queryFn: ({ signal }) => fetchTopology(signal),
   });
 }
 
 export function useApprovalsQuery() {
   return useQuery({
     queryKey: queryKeys.approvals,
-    queryFn: ({ signal }) =>
-      apiFetch<PaginatedResponse<ApprovalDto>>("/approvals", { signal }),
+    queryFn: ({ signal }) => fetchApprovals(signal),
   });
 }
 
 export function useAgentRunsQuery() {
   return useQuery({
     queryKey: queryKeys.agentRuns,
-    queryFn: ({ signal }) =>
-      apiFetch<PaginatedResponse<AgentRunDto>>("/agent/runs", { signal }),
+    queryFn: ({ signal }) => fetchAgentRuns(signal),
   });
 }
 
 export function useHistoryQuery(entityId = "all") {
   return useQuery({
     queryKey: queryKeys.history(entityId),
-    queryFn: ({ signal }) =>
-      apiFetch<PaginatedResponse<HistoryEventDto>>(
-        `/history/${encodeURIComponent(entityId)}`,
-        { signal }
-      ),
+    queryFn: ({ signal }) => fetchHistory(entityId, signal),
   });
 }
 
 export function usePlatformStatusQuery() {
   return useQuery({
     queryKey: queryKeys.platformStatus,
-    queryFn: ({ signal }) => apiFetch<PlatformStatusDto>("/platform/status", { signal }),
+    queryFn: ({ signal }) => fetchPlatformStatus(signal),
   });
 }
 
 export function useAlertsQuery() {
   return useQuery({
     queryKey: queryKeys.alerts,
-    queryFn: ({ signal }) =>
-      apiFetch<PaginatedResponse<AlertDto>>("/alerts", { signal }),
+    queryFn: ({ signal }) => fetchAlerts(signal),
   });
 }
 
 export function useScenariosQuery() {
   return useQuery({
     queryKey: queryKeys.scenarios,
-    queryFn: ({ signal }) =>
-      apiFetch<PaginatedResponse<ScenarioDto>>("/scenarios", { signal }),
+    queryFn: ({ signal }) => fetchScenarios(signal),
   });
 }
 
@@ -157,9 +118,23 @@ export function useKillSwitchMutation() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (engaged: boolean) =>
-      apiFetch<PlatformStatusDto>("/controls/kill-switch", {
+      apiFetch<PlatformStatusDto>("/api/v1/controls/kill-switch", {
         method: "POST",
         body: { engaged },
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.platformStatus });
+    },
+  });
+}
+
+export function useAutonomyMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (autonomy: AutonomyLevel) =>
+      apiFetch<PlatformStatusDto>("/api/v1/controls/autonomy", {
+        method: "POST",
+        body: { autonomy },
       }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.platformStatus });
@@ -172,27 +147,152 @@ export function useApprovalDecisionMutation() {
   return useMutation({
     mutationFn: (input: {
       incidentId: string;
-      approvalId: string;
-      decision: "approved" | "rejected";
+      planId: string;
+      approvalId?: string;
+      decision: "approve" | "reject" | "escalate";
+      actor: string;
       rationale: string;
-    }) =>
-      apiFetch<{ status: string; approval_id: string }>(
-        `/incidents/${encodeURIComponent(input.incidentId)}/approvals`,
+    }) => {
+      const mockDecision =
+        input.decision === "approve" ? "approved" : "rejected";
+      return apiFetch<Record<string, unknown>>(
+        `/api/v1/incidents/${encodeURIComponent(input.incidentId)}/approvals`,
         {
           method: "POST",
-          body: {
-            approval_id: input.approvalId,
-            decision: input.decision,
-            rationale: input.rationale,
-          },
+          body: isMockModeEnabled()
+            ? {
+                approval_id: input.approvalId ?? input.planId,
+                decision: mockDecision,
+                rationale: input.rationale,
+              }
+            : {
+                plan_id: input.planId,
+                decision: input.decision,
+                actor: input.actor,
+                rationale: input.rationale,
+              },
         }
-      ),
+      );
+    },
     onSuccess: (_data, vars) => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.approvals });
       void queryClient.invalidateQueries({ queryKey: queryKeys.incidents() });
       void queryClient.invalidateQueries({
         queryKey: queryKeys.incidentDetail(vars.incidentId),
       });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.history(vars.incidentId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.history("all") });
+    },
+  });
+}
+
+export function useIncidentAttributionMutation(incidentId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: {
+      decision: "confirm" | "correct" | "decline";
+      object_kind?: string;
+      object_name?: string;
+      field?: string;
+      previous_value?: string;
+      current_value?: string;
+      change_event?: string;
+      ruled_out?: string[];
+      actor: string;
+      rationale?: string;
+    }) =>
+      apiFetch(`/api/v1/incidents/${encodeURIComponent(incidentId)}/attribution`, {
+        method: "POST",
+        body,
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.incidents() });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.incidentDetail(incidentId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.history(incidentId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.history("all") });
+    },
+  });
+}
+
+export function useIncidentPlanMutation(incidentId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: {
+      ladder_level: string;
+      action: string;
+      target: string;
+      actor: string;
+    }) =>
+      apiFetch(`/api/v1/incidents/${encodeURIComponent(incidentId)}/plans`, {
+        method: "POST",
+        body,
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.incidents() });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.incidentDetail(incidentId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.history(incidentId) });
+    },
+  });
+}
+
+export function useExecuteActionMutation(incidentId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: {
+      action: string;
+      target: string;
+      actor: string;
+      approved: boolean;
+      idempotency_key?: string;
+    }) =>
+      apiFetch<{ replayed: boolean; result: Record<string, unknown> }>(
+        `/api/v1/incidents/${encodeURIComponent(incidentId)}/actions`,
+        {
+          method: "POST",
+          body: {
+            ...body,
+            idempotency_key:
+              body.idempotency_key || createIdempotencyKey(`action:${incidentId}`),
+          },
+        }
+      ),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.incidents() });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.incidentDetail(incidentId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.history(incidentId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.history("all") });
+    },
+  });
+}
+
+export function useVerificationMutation(incidentId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { recovered: boolean; actor: string; note: string }) =>
+      apiFetch(`/api/v1/incidents/${encodeURIComponent(incidentId)}/verification`, {
+        method: "POST",
+        body,
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.incidents() });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.incidentDetail(incidentId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.history(incidentId) });
+    },
+  });
+}
+
+export function useClosureMutation(incidentId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { actor: string; budget_consumed: number }) =>
+      apiFetch(`/api/v1/incidents/${encodeURIComponent(incidentId)}/closure`, {
+        method: "POST",
+        body,
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.incidents() });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.incidentDetail(incidentId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.history(incidentId) });
       void queryClient.invalidateQueries({ queryKey: queryKeys.history("all") });
     },
   });

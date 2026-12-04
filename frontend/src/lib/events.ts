@@ -1,7 +1,12 @@
-import { getApiBaseUrl, isMockModeEnabled } from "@/lib/api";
+import { isMockModeEnabled } from "@/lib/api";
 import type { StreamEventDto } from "@/types/api";
 
-export type StreamConnectionState = "mock" | "connected" | "reconnecting" | "offline";
+export type StreamConnectionState =
+  | "mock"
+  | "connected"
+  | "polling"
+  | "reconnecting"
+  | "offline";
 
 export interface EventStreamCallbacks {
   onEvent: (event: StreamEventDto) => void;
@@ -19,6 +24,8 @@ export function subscribeConsoleEvents(callbacks: EventStreamCallbacks): () => v
     return () => {};
   }
 
+  const sseEnabled = process.env.NEXT_PUBLIC_ENABLE_SSE === "true";
+
   let closed = false;
   let lastEventId: string | null = null;
   let eventSource: EventSource | null = null;
@@ -32,17 +39,18 @@ export function subscribeConsoleEvents(callbacks: EventStreamCallbacks): () => v
     }
   };
 
-  const startPollingFallback = () => {
+  const startPolling = (intervalMs: number) => {
     if (pollTimer !== null || document.visibilityState === "hidden") return;
+    callbacks.onStateChange("polling");
     pollTimer = window.setInterval(() => {
       if (document.visibilityState === "hidden") return;
       callbacks.onGap?.();
-    }, 4000);
+    }, intervalMs);
   };
 
-  const connect = () => {
+  const connectSse = () => {
     if (closed || document.visibilityState === "hidden") return;
-    const url = new URL(`${getApiBaseUrl()}/events`);
+    const url = new URL("/api/backend/api/v1/events", window.location.origin);
     if (lastEventId) {
       url.searchParams.set("lastEventId", lastEventId);
     }
@@ -71,8 +79,8 @@ export function subscribeConsoleEvents(callbacks: EventStreamCallbacks): () => v
       eventSource = null;
       if (closed) return;
       callbacks.onStateChange("reconnecting");
-      startPollingFallback();
-      reconnectTimer = window.setTimeout(connect, 5000);
+      startPolling(5000);
+      reconnectTimer = window.setTimeout(connectSse, 5000);
     };
   };
 
@@ -81,14 +89,23 @@ export function subscribeConsoleEvents(callbacks: EventStreamCallbacks): () => v
       eventSource?.close();
       eventSource = null;
       stopPolling();
-    } else if (!eventSource && !closed) {
+    } else if (!closed) {
       callbacks.onGap?.();
-      connect();
+      if (sseEnabled && !eventSource) {
+        connectSse();
+      } else if (!sseEnabled) {
+        startPolling(10_000);
+      }
     }
   };
 
   document.addEventListener("visibilitychange", handleVisibility);
-  connect();
+
+  if (sseEnabled) {
+    connectSse();
+  } else {
+    startPolling(10_000);
+  }
 
   return () => {
     closed = true;

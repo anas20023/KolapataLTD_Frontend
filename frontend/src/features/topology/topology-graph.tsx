@@ -113,6 +113,13 @@ function ServiceNode({ data }: NodeProps<Node<ServiceNodeData>>) {
       Icon: CheckCircle2,
       label: "healthy",
     },
+    unknown: {
+      border: "border-border",
+      badge: "border-border bg-muted/40 text-muted-foreground",
+      dot: "bg-muted-foreground",
+      Icon: Activity,
+      label: "unknown",
+    },
   }[node.status];
 
   const StatusIcon = statusConfig.Icon;
@@ -162,7 +169,7 @@ function ServiceNode({ data }: NodeProps<Node<ServiceNodeData>>) {
         </Badge>
 
         <div className="font-mono text-[11px] text-muted-foreground tabular-nums">
-          <span>{node.rps} rps</span>
+          <span>{node.rps !== null ? `${node.rps} rps` : "— rps"}</span>
           <span className="mx-1">·</span>
           <span>{isOffEdge ? "N/A" : formatPercent(node.error_rate, 1)}</span>
         </div>
@@ -172,7 +179,9 @@ function ServiceNode({ data }: NodeProps<Node<ServiceNodeData>>) {
         <div className="mt-1 flex items-center justify-between font-mono text-[10px] text-muted-foreground">
           <span>{service.owner}</span>
           <span>
-            {service.replicas_ready}/{service.replicas_desired} pods
+            {service.replicas_ready !== null && service.replicas_desired !== null
+              ? `${service.replicas_ready}/${service.replicas_desired} pods`
+              : service.tier}
           </span>
         </div>
       ) : null}
@@ -221,7 +230,12 @@ function AnimatedTrafficEdge({
         ? "var(--muted-foreground)"
         : "var(--status-info)";
 
-  const pulseDuration = edge && edge.rps >= 90 ? "1.4s" : edge && edge.rps >= 40 ? "2.1s" : "3s";
+  const pulseDuration =
+    edge && edge.rps !== null && edge.rps >= 90
+      ? "1.4s"
+      : edge && edge.rps !== null && edge.rps >= 40
+        ? "2.1s"
+        : "3s";
 
   return (
     <>
@@ -258,7 +272,8 @@ function AnimatedTrafficEdge({
                 : "border-border bg-card/95 text-muted-foreground"
             } ${isDimmed ? "opacity-30" : "opacity-100"}`}
           >
-            {edge.rps} rps{edge.note ? ` · ${edge.note}` : ""}
+            {edge.rps !== null ? `${edge.rps} rps` : edge.protocol}
+            {edge.note ? ` · ${edge.note}` : ""}
           </div>
         </EdgeLabelRenderer>
       ) : null}
@@ -493,14 +508,18 @@ export function TopologyGraphView() {
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Pods Ready</span>
                   <span className="font-mono tabular-nums">
-                    {selectedService
+                    {selectedService &&
+                    selectedService.replicas_ready !== null &&
+                    selectedService.replicas_desired !== null
                       ? `${selectedService.replicas_ready}/${selectedService.replicas_desired}`
                       : "—"}
                   </span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Request Rate</span>
-                  <span className="font-mono tabular-nums">{selectedNode.rps} rps</span>
+                  <span className="font-mono tabular-nums">
+                    {selectedNode.rps !== null ? `${selectedNode.rps} rps` : "—"}
+                  </span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Edge Error Rate</span>
@@ -576,7 +595,7 @@ export function TopologyGraphView() {
                     </TableCell>
                     <TableCell className="text-xs">{e.protocol}</TableCell>
                     <TableCell className="text-right font-mono text-xs tabular-nums">
-                      {e.rps}
+                      {e.rps ?? "—"}
                     </TableCell>
                     <TableCell className="font-mono text-xs text-muted-foreground">
                       {e.note || "normal"}

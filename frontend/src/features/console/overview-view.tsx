@@ -138,7 +138,10 @@ export function OverviewView() {
           </CardHeader>
           <CardContent className="text-xs text-muted-foreground">
             Target {formatPercent(edgeSlo?.objective ?? 0.999, 1)} · Budget left{" "}
-            {edgeSlo ? `${edgeSlo.remaining_budget_pct.toFixed(1)}%` : "—"}
+            {edgeSlo?.remaining_budget_pct !== null &&
+            edgeSlo?.remaining_budget_pct !== undefined
+              ? `${edgeSlo.remaining_budget_pct.toFixed(1)}%`
+              : "—"}
           </CardContent>
         </Card>
 
@@ -329,7 +332,7 @@ export function OverviewView() {
                       {svc.owner}
                     </TableCell>
                     <TableCell className="text-right font-mono text-xs tabular-nums">
-                      {svc.request_rate_rps}
+                      {svc.request_rate_rps ?? "—"}
                     </TableCell>
                     <TableCell className="text-right font-mono text-xs tabular-nums">
                       {svc.edge_member ? formatPercent(svc.user_visible_error_rate, 2) : "N/A"}
@@ -341,7 +344,7 @@ export function OverviewView() {
                       {svc.burn_1h !== null ? `${svc.burn_1h.toFixed(1)}x` : "N/A"}
                     </TableCell>
                     <TableCell className="text-right font-mono text-xs tabular-nums">
-                      {svc.excluded_count}
+                      {svc.excluded_count ?? "—"}
                     </TableCell>
                     <TableCell>
                       <Badge
