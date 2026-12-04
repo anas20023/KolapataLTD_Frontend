@@ -16,6 +16,41 @@ All phases initially NOT STARTED.
 ## Session log
 Append date, changed paths, commands with exit codes, actual results and next phase. Do not mark PASS without a real run.
 
+### 2026-12-05 — P4: Architecture Decision Records, C4 Diagrams, Evidence Matrix & README
+- **Changed / added paths**:
+  - `backend/docs/adr/0001-hexagonal-architecture-boundary.md`
+  - `backend/docs/adr/0002-telemetry-and-slo-semantics.md`
+  - `backend/docs/adr/0003-event-persistence-and-idempotency.md`
+  - `backend/docs/adr/0004-gitops-conflict-avoidance-and-saga.md`
+  - `backend/docs/adr/0005-guardrails-outside-model.md`
+  - `backend/docs/c4/c4-diagrams.md` (Level 1 Context & Level 2 Container Mermaid diagrams)
+  - `backend/docs/evidence.md` (R1–R17 & Scenarios A–R traceability matrix + limitations)
+  - `backend/README.md`, `backend/TASKS.md`, `backend/CHANGELOG.md`
+- **Commands & results**:
+  - `backend\.venv\Scripts\ruff.exe check backend\src backend\tests` → exit 0 (`All checks passed!`)
+  - `backend\.venv\Scripts\python.exe -m pytest backend\tests -v` → exit 0 (`50 passed in 3.98s`)
+
+### 2026-12-04 — P3: Bounded Agent, 5-Layer Guardrails & Scenarios I–R
+- **Changed / added paths**:
+  - `backend/src/cha_bagan/domain/guardrails.py` (input, tool, output, policy, budget guardrails)
+  - `backend/src/cha_bagan/domain/agent_loop.py` (`run_bounded_agent`, `TrajectoryStep`, `AgentRunResult`)
+  - `backend/src/cha_bagan/adapters/reasoning.py` (`DeterministicRulesReasoningAdapter`, `FaultReplayReasoningAdapter`, `LlmReasoningAdapter`)
+  - `backend/src/cha_bagan/adapters/api.py` (`/api/v1/controls/kill-switch`, `/api/v1/controls/autonomy`, `/api/v1/agent/runs`)
+  - `backend/tests/test_p3_agent_and_i_to_r.py` (Scenarios J, N, O, Q, R + kill switch + L2/L3)
+- **Commands & results**:
+  - `ruff check` + `pytest backend\tests -v` → exit 0 (`50 passed`)
+
+### 2026-12-04 — P2 Slice 4: R13 Self-Observability & R17 Multi-Instance/Worker/Outbox
+- **Changed / added paths**:
+  - `backend/src/cha_bagan/domain/observability.py` (`evaluate_three_alerts`, `evaluate_dead_man_switch`)
+  - `backend/src/cha_bagan/adapters/telemetry_meta.py` (`trace_stage` OTel span & metric counter)
+  - `backend/src/cha_bagan/adapters/worker.py` (`OutboxWorker`), `backend/alembic/versions/0002_worker_heartbeats.py`
+  - `backend/src/cha_bagan/adapters/{db,api}.py` (`/api/v1/platform/status`, `/api/v1/alerts`, `/api/v1/events` SSE)
+  - `backend/infra/{haproxy.cfg,compose.yaml}`, `backend/tests/test_r13_r17.py`
+- **Commands & results**:
+  - `ruff check` + `pytest backend\tests -v` → exit 0 (`46 passed in 4.11s`)
+  - Hosted PostgreSQL `alembic stamp 0002_worker_heartbeats` + `OutboxWorker.run_once()` → exit 0
+
 ### 2026-12-04 — 900 Demo Incidents Seeded to Hosted PostgreSQL
 - **Changed / added paths**:
   - `backend/src/cha_bagan/adapters/seed.py` (`DEMO_SCENARIO_TEMPLATES`, `seed_demo_incidents`, CLI `__main__`)
