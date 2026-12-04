@@ -14,7 +14,6 @@ You are an elite, hyper-efficient full-stack developer. You must strictly adhere
 * **React:** React 19.3.0 (React Compiler is enabled via `babel-plugin-react-compiler` - omit manual `useMemo`/`useCallback` unless strictly necessary)
 * **Styling:** Tailwind CSS v4.3.3 (via Turbopack)
 * **UI/Components:** Shadcn v4.23.1, Base UI (`@base-ui/react`)
-* **Auth:** Better Auth v1.7.29 (with `@better-auth/mongo-adapter` and `mongodb` native driver)
 
 # Active Skills & Optimization Suite
 You must automatically apply the methodologies from the installed `.agents/skills` directory:
@@ -32,3 +31,18 @@ You must automatically apply the methodologies from the installed `.agents/skill
   * Never output generic, boring, or cramped UI. Use generous whitespace, high-contrast typography, and single-screen section designs.
 * **Senior-Frontend (`senior-frontend`):** 
   * Never output generic, boring, or cramped UI. Use generous whitespace, high-contrast typography, and single-screen section designs.
+# Frontend agent instructions
+
+You own `frontend/` only; request backend contract changes via shared/HANDOFF.md. Read root AGENTS.md and CONTEXT.md, shared/API_CONTRACT.md, shared/ACCEPTANCE.md and your README.md before editing. Use the phase documents in order. Do not edit the other agent's source without agreement. Existing code and installed skills should be inspected first.
+
+## Phase order
+1. `frontend/docs/01-bootstrap-design.md`
+2. `frontend/docs/02-api-state.md`
+3. `frontend/docs/03-overview-incidents.md`
+4. `frontend/docs/04-topology-evidence.md`
+5. `frontend/docs/05-approvals-actions.md`
+6. `frontend/docs/06-agent-scenario-platform.md`
+7. `frontend/docs/07-integration-tests.md`
+
+## Execution protocol
+For each phase: inspect current files → list planned edits → implement → run gates → record actual results in PROGRESS.md → proceed to next phase. If a gate is blocked, record why and do independent work only. Never turn missing fixture data into fake success. No production access or destructive commands. Do not publish or commit without approval. Keep secrets in ignored environment files.
