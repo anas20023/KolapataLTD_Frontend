@@ -15,6 +15,21 @@ All phases initially NOT STARTED.
 ## Session log
 Append date, changed paths, commands with exit codes, actual results and next phase. Do not mark PASS without a real run.
 
+### 2026-12-05 — Frontend Setup, Live Backend Verification & Test Report
+- **Changed / added paths**:
+  - `frontend/.env` (installed user-provided `.env`, gitignored)
+  - `frontend/vitest.config.ts`, `frontend/src/lib/__tests__/api-contract.test.ts`
+  - `frontend/report/frontend_setup_test_report_2026-12-05.md`
+- **Commands & results**:
+  - `npm ci --prefix frontend` → exit 0 (`806` packages installed)
+  - `npx prisma generate` → exit 0 (`src/generated/prisma`)
+  - `npx next typegen` → exit 0
+  - `npx tsc --noEmit` → exit 0
+  - `npm run lint` → exit 0
+  - `npx vitest run` → exit 0 (`3 passed in 34ms`)
+  - `npm run build` → exit 0 (`19/19` routes built)
+  - `next start -p 3100` live HTTP probe (`19/19` HTTP `200`, including `/api/backend/*` against live devtunnel & `/api/auth/get-session`) + Playwright Edge smoke (`/login`, `/register`, `/incidents` auth redirect, `0` console/page errors) → exit 0
+
 ### 2026-12-04 — Phase 01 (`01-bootstrap-design`)
 - **Changed / added paths**:
   - `frontend/package.json`, `frontend/package-lock.json` (installed `@tanstack/react-query`, `@tanstack/react-table`, `zustand`, `@xyflow/react`, `recharts`, `react-hook-form`, `zod`, `@hookform/resolvers`; devDependencies `vitest`, `@testing-library/react`, `@testing-library/jest-dom`, `@playwright/test`, `@types/node@^24`)
