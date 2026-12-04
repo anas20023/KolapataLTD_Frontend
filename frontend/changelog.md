@@ -2,6 +2,13 @@
 
 All notable modifications to `frontend/` are recorded here in reverse chronological order.
 
+## [2026-12-04] — Theme-Matched Favicon & SVG App Icon
+- **Changed / added**:
+  - `frontend/src/app/icon.svg` (new) — Vector telemetry pulse icon using the `blue-black-cornflower` palette (`#0A0D14` fill, `#20293D` border, `#5AB9FC` pulse stroke).
+  - `frontend/src/app/favicon.ico` (replaced starter icon) — 32×32 PNG-wrapped `.ico` matching `icon.svg`.
+- **Verification**:
+  - `npx next typegen` (exit 0), `npx tsc --noEmit` (exit 0), `npm run lint` (exit 0), `npm run build` (exit 0, 18/18 routes including `/icon.svg`).
+
 ## [2026-12-04] — Login & Registration UI Consistency Fix
 - **Issues fixed**:
   - Removed the `<form>` + `Card` zero-gap / uneven `pt-2` footer padding bug where `CardContent` sat flush against `CardFooter` with asymmetric top/bottom footer padding.

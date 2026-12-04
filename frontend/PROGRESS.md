@@ -79,3 +79,14 @@ Append date, changed paths, commands with exit codes, actual results and next ph
   - `npm run lint` → exit 0
   - `npm run build` → exit 0 (17/17 routes built)
 - **Next phase**: `02-api-state`
+
+### 2026-12-04 — Theme-Matched Favicon & SVG App Icon
+- **Changed / added paths**:
+  - `frontend/src/app/icon.svg`, `frontend/src/app/favicon.ico`
+  - `frontend/changelog.md`
+- **Commands & results**:
+  - `npx next typegen` → exit 0
+  - `npx tsc --noEmit` → exit 0
+  - `npm run lint` → exit 0
+  - `npm run build` → exit 0 (18/18 routes built, including `/icon.svg`)
+- **Next phase**: `02-api-state`
