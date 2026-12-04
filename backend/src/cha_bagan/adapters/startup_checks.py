@@ -118,4 +118,19 @@ def check_external_services(
         emit(msg)
         results.append(res)
 
-    return results
+    return results + _check_gemini(env, emit)
+
+
+def _check_gemini(env: dict[str, str], emit: Callable[[str], None]) -> list[ServiceCheckResult]:
+    api_key = env.get("GEMINI_API_KEY", "").strip()
+    model = env.get("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+    if api_key:
+        res = ServiceCheckResult("Gemini API", model, True, True, "GEMINI_API_KEY configured (never printed)")
+        msg = f"[STARTUP] Gemini API ({model}): CONFIGURED"
+        logger.info(msg)
+    else:
+        res = ServiceCheckResult("Gemini API", model, False, False, "GEMINI_API_KEY not set; using rules-fallback")
+        msg = f"[STARTUP] Gemini API ({model}): SKIPPED (GEMINI_API_KEY not set; rules-fallback)"
+        logger.info(msg)
+    emit(msg)
+    return [res]

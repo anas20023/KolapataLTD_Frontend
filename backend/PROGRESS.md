@@ -16,6 +16,32 @@ All phases initially NOT STARTED.
 ## Session log
 Append date, changed paths, commands with exit codes, actual results and next phase. Do not mark PASS without a real run.
 
+### 2026-12-05 — P5 Complete: Gemini Native Tool Calling, Hybrid RAG, Simulation Isolation & Frontend Contract
+- **Changed / added paths**:
+  - `backend/pyproject.toml`, `backend/.env.example`, `backend/config/agent.yaml`
+  - `backend/knowledge/01..04.md`, `backend/src/cha_bagan/adapters/{rag,tool_dispatcher,simulation,live_telemetry}.py`
+  - `backend/src/cha_bagan/adapters/{db,reasoning,startup_checks,api_schemas,api}.py`, `backend/src/cha_bagan/domain/guardrails.py`
+  - `backend/alembic/versions/0003_p5_simulation_agent_controls.py` (`0003_p5_sim_agent`)
+  - `backend/tests/{test_p5_gemini_rag_simulation,test_api,test_r13_r17,test_p3_agent_and_i_to_r}.py`
+  - `backend/docs/IMPLEMENTATION_REPORT.md`, `backend/TASKS.md`, `backend/CHANGELOG.md`
+- **Commands & results**:
+  - Hosted PostgreSQL `alembic upgrade head` → `exit 0` (`0003_p5_sim_agent (head)`)
+  - `backend\.venv\Scripts\ruff.exe check backend\src backend\tests` → `exit 0` (`All checks passed!`)
+  - `backend\.venv\Scripts\python.exe -m pytest backend\tests -v` → `exit 0` (`55 passed, 1 skipped in 8.35s`; `test_live_gemini_smoke_optional` skipped until `GEMINI_API_KEY` set)
+
+### 2026-12-05 — P5 Audit & Documentation Alignment (Gemini, Hybrid RAG, Simulation Isolation & Frontend Contract)
+- **Changed / added paths**:
+  - `backend/docs/METHODOLOGY_AUDIT.md` (capability audit table, env keys, commands, gaps & proposed changes)
+  - `backend/docs/adr/0006-gemini-native-tools-hybrid-rag-and-simulation-isolation.md`
+  - `backend/docs/c4/c4-diagrams.md`, `backend/PRD.md`, `backend/ARCHITECTURE.md`, `backend/RULES.md`
+  - `backend/docs/API_RESPONSE_ARCHITECTURE.md`, `backend/docs/05-attribution-ai.md`, `backend/docs/07-api-integration.md`
+  - `backend/TASKS.md`, `backend/README.md`, `backend/CHANGELOG.md`
+- **Commands & results**:
+  - `git status --short` → confirmed changes strictly scoped inside `backend/` (`frontend/`, `shared/`, root untouched)
+  - `backend\.venv\Scripts\ruff.exe check backend\src backend\tests` → exit 0 (`All checks passed!`)
+  - `backend\.venv\Scripts\python.exe -m pytest backend\tests -v` → exit 0 (`50 passed in 4.05s`)
+- **Next phase**: Implement P5 Packages A–G (starting with frontend API contract alignment + DB `simulation_runs`/`platform_settings` + Hybrid RAG + `google-genai` native tool calling).
+
 ### 2026-12-05 — P4: Architecture Decision Records, C4 Diagrams, Evidence Matrix & README
 - **Changed / added paths**:
   - `backend/docs/adr/0001-hexagonal-architecture-boundary.md`

@@ -1,5 +1,7 @@
 # Backend phase 07 — Api Integration
 
+> **P5 Alignment Note (`2026-12-05`)**: Per [METHODOLOGY_AUDIT.md](METHODOLOGY_AUDIT.md) and [ADR-0006](adr/0006-gemini-native-tools-hybrid-rag-and-simulation-isolation.md), `frontend/` is read-only and consumes `{items, total, next_cursor, source}` list payloads, direct resource DTOs, and `{error, message, detail, fields?}` error JSON (`frontend/src/types/api.ts`). P5 aligns `/api/v1/*`, adds `CORSMiddleware`, removes client `body.approved`/`body.recovered` shortcuts, and adds `/topology`, `/approvals`, `/agent/runs` (GET), `/scenarios`, `/scenarios/{id}/runs`, and `/history/all`. Legacy `backend/src/ops/` paths map to actual `backend/src/cha_bagan/`.
+
 ## Goal
 Expose shared API contract and worker operations.
 

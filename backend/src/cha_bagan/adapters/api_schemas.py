@@ -2,9 +2,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 
 def utc_now_iso() -> str:
@@ -18,6 +17,8 @@ class ErrorCode(StrEnum):
     UNAUTHORIZED = "UNAUTHORIZED"
     FORBIDDEN = "FORBIDDEN"
     RESOURCE_NOT_FOUND = "RESOURCE_NOT_FOUND"
+    INCIDENT_NOT_FOUND = "INCIDENT_NOT_FOUND"
+    APPROVAL_NOT_FOUND = "APPROVAL_NOT_FOUND"
     RESOURCE_CONFLICT = "RESOURCE_CONFLICT"
     DUPLICATE_REQUEST = "DUPLICATE_REQUEST"
     IDEMPOTENCY_CONFLICT = "IDEMPOTENCY_CONFLICT"
@@ -28,6 +29,8 @@ class ErrorCode(StrEnum):
     APPROVAL_REQUIRED = "APPROVAL_REQUIRED"
     APPROVAL_EXPIRED = "APPROVAL_EXPIRED"
     POLICY_VIOLATION = "POLICY_VIOLATION"
+    KILL_SWITCH_ACTIVE = "KILL_SWITCH_ACTIVE"
+    POLICY_BLOCKED_CONFLICT = "POLICY_BLOCKED_CONFLICT"
     SAFETY_CHECK_FAILED = "SAFETY_CHECK_FAILED"
     REMEDIATION_REJECTED = "REMEDIATION_REJECTED"
     VERIFICATION_FAILED = "VERIFICATION_FAILED"
@@ -49,6 +52,8 @@ ERROR_HTTP_STATUS: dict[ErrorCode, int] = {
     ErrorCode.UNAUTHORIZED: 401,
     ErrorCode.FORBIDDEN: 403,
     ErrorCode.RESOURCE_NOT_FOUND: 404,
+    ErrorCode.INCIDENT_NOT_FOUND: 404,
+    ErrorCode.APPROVAL_NOT_FOUND: 404,
     ErrorCode.RESOURCE_CONFLICT: 409,
     ErrorCode.DUPLICATE_REQUEST: 409,
     ErrorCode.IDEMPOTENCY_CONFLICT: 409,
@@ -58,6 +63,8 @@ ERROR_HTTP_STATUS: dict[ErrorCode, int] = {
     ErrorCode.APPROVAL_REQUIRED: 409,
     ErrorCode.APPROVAL_EXPIRED: 409,
     ErrorCode.POLICY_VIOLATION: 409,
+    ErrorCode.KILL_SWITCH_ACTIVE: 409,
+    ErrorCode.POLICY_BLOCKED_CONFLICT: 409,
     ErrorCode.SAFETY_CHECK_FAILED: 409,
     ErrorCode.REMEDIATION_REJECTED: 409,
     ErrorCode.VERIFICATION_FAILED: 409,
@@ -73,47 +80,18 @@ ERROR_HTTP_STATUS: dict[ErrorCode, int] = {
 }
 
 
-class PaginationMeta(BaseModel):
-    page: int | None = None
-    page_size: int
-    total_items: int | None = None
-    total_pages: int | None = None
-    has_next: bool
-    has_previous: bool
-    next_cursor: str | None = None
-
-
-class ApiMeta(BaseModel):
-    request_id: str
-    timestamp: str
-    api_version: str = "v1"
-    pagination: PaginationMeta | None = None
-
-
-class ValidationDetail(BaseModel):
-    field: str
-    issue: str
-    type: str
-
-
-class ApiErrorBody(BaseModel):
-    code: ErrorCode
+class FrontendErrorBody(BaseModel):
+    error: str
     message: str
-    details: list[dict[str, Any]] = Field(default_factory=list)
+    detail: str = ""
+    fields: dict[str, str] | None = None
 
 
-class ApiResponse[T](BaseModel):
-    success: bool = True
-    data: T
-    meta: ApiMeta
-    error: None = None
-
-
-class ApiErrorResponse(BaseModel):
-    success: bool = False
-    data: None = None
-    meta: ApiMeta
-    error: ApiErrorBody
+class PaginatedResponse[T](BaseModel):
+    items: list[T]
+    total: int
+    next_cursor: str | None = None
+    source: str = "fixture"
 
 
 class AppApiError(Exception):
@@ -121,11 +99,13 @@ class AppApiError(Exception):
         self,
         code: ErrorCode,
         message: str,
-        details: list[dict[str, Any]] | None = None,
+        detail: str = "",
+        fields: dict[str, str] | None = None,
         status_code: int | None = None,
     ) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
-        self.details = details or []
+        self.detail = detail or message
+        self.fields = fields
         self.status_code = status_code or ERROR_HTTP_STATUS.get(code, 500)

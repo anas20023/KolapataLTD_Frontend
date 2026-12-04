@@ -1,0 +1,57 @@
+# Backend Implementation Report — CHA-BAGAN OPS AI (P5 Update)
+
+**Date**: `2026-12-05`  
+**Scope**: `backend/` only (`git status --short` verifies `frontend/`, `shared/`, and root files untouched)  
+**Lint**: `backend\.venv\Scripts\ruff.exe check backend\src backend\tests` → **All checks passed** (`exit 0`)  
+**Test Suite**: `backend\.venv\Scripts\python.exe -m pytest backend\tests -v` → **55 passed, 1 skipped** (live Gemini smoke test skipped because `GEMINI_API_KEY` is not yet configured in `.env`)  
+**Database**: Hosted PostgreSQL updated via `alembic upgrade head` → `0003_p5_sim_agent (head)`
+
+---
+
+## 1. Key Changes Implemented (Removed vs Added)
+
+### Removed / Replaced
+- Removed OpenAI-compatible `/chat/completions` HTTP calls in `adapters/reasoning.py` in favor of native **`google-genai==3.7.0`** `FunctionDeclaration` + manual multi-turn tool dispatch (`automatic_function_calling=AutomaticFunctionCallingConfig(disable=True)`).
+- Removed the static hardcoded JSON proposal payload inside `POST /api/v1/agent/runs`.
+- Removed client-trusted `body.approved` (action execution) and `body.recovered` (verification) HTTP shortcuts in `adapters/api.py`.
+- Replaced in-process `app.state.autonomy` / `app.state.kill_switch_engaged` with shared PostgreSQL `platform_settings`.
+- Replaced incompatible `{success, data, meta, error}` wrapper on REST endpoints with `frontend/src/types/api.ts`-compatible list (`{items, total, next_cursor, source}`), direct detail DTOs, and `{error, message, detail, fields?}` error JSON + `CORSMiddleware`.
+
+### Added / Upgraded
+1. **Isolated Simulation Runs & Zero Answer Leakage** (`adapters/simulation.py`, `alembic/versions/0003_p5_simulation_agent_controls.py`, `adapters/db.py`):
+   - `start_simulation_run()` loads pre-action and post-action raw telemetry into `(run_id, sim_clock_utc, phase)` scope without mutating seeded DB incidents (`INC-001`, `INC-DEMO-*`).
+   - Run incidents start at `DETECTED` with `attributed_cause=None`; API projections hide `attributed_cause` and `scenario_id` during active investigation; `post_action` metrics remain invisible during `pre_action`.
+2. **Curated Hybrid RAG** (`backend/knowledge/01..04.md`, `adapters/rag.py`):
+   - Non-leaky technical markdown docs (Envoy response flags, SLO paired windows/exclusions, Kolapata topology, GitOps safety & recovery ladder) — zero scenario IDs or solved fixture labels.
+   - Deterministic `HybridKnowledgeIndex` combining BM25 lexical scoring, hashed vector cosine similarity (reproducible local index cache at `.rag_cache/index.json`), and exact identifier boosting/anti-coercion (`fx-rates-service` vs `fx-rates-cache`).
+3. **Native Gemini Tool Calling & Typed Dispatcher** (`adapters/tool_dispatcher.py`, `adapters/reasoning.py`, `domain/guardrails.py`, `config/agent.yaml`):
+   - Server-bound `ToolDispatcher` exposing `11` allowlisted read tools (`query_metrics`, `query_logs`, `get_trace`, `get_failed_spans`, `get_service_health`, `get_dependencies`, `list_changes`, `get_revision`, `get_controller_state`, `get_slo_status`, `search_knowledge`) + `3` proposal tools (`propose_attribution`, `propose_plan`, `ask_operator`).
+   - Persists `agent_runs`, `agent_steps`, `operator_corrections`, and `saga_steps` in PostgreSQL; explicitly labels fallback runs (`rules-fallback`).
+4. **Live Telemetry Adapter & Frontend Routes** (`adapters/live_telemetry.py`, `adapters/api.py`):
+   - Added `LiveTelemetryAdapter` (Prometheus/Loki/Tempo HTTPX with degraded reporting on unconfigured/failing endpoints).
+   - Added `GET /api/v1/topology`, `GET /api/v1/approvals`, `GET /api/v1/agent/runs` (+ `/{id}` & `/{id}/takeover`), `GET /api/v1/scenarios`, `POST /api/v1/scenarios/{id}/runs`, `POST /api/v1/incidents/{id}/reopen`, `POST /api/v1/incidents/{id}/resume`, `GET /api/v1/history/all`, and `CORSMiddleware`.
+
+---
+
+## 2. Verification & Requirement Coverage Matrix
+
+| Verification Check | Result | Notes |
+|---|---|---|
+| Architecture import boundary (`test_architecture.py`) | **PASSED** | `16` domain modules remain framework-free |
+| Hybrid RAG & zero answer leakage (`test_p5_gemini_rag_simulation.py`) | **PASSED** | Curated chunks, provenance, exact ID match |
+| Simulation run isolation (`test_p5_gemini_rag_simulation.py`) | **PASSED** | 9 demo seed types stay immutable; post-action telemetry hidden pre-action |
+| Native Gemini manual function calling (`test_p5_gemini_rag_simulation.py`) | **PASSED** | Verified `automatic_function_calling.disable=True`, multi-turn `call_id` preservation & real evidence IDs via fake Gemini client |
+| Live Gemini smoke test (`test_live_gemini_smoke_optional`) | **SKIPPED** | Set `GEMINI_API_KEY` and `GEMINI_MODEL` in `backend/.env` to run live |
+| Safety, DB kill switch across replicas, digest conflict & closure | **PASSED** | Verified across two `create_app` instances sharing one DB |
+| Scenarios A–H, I–R, R7–R14, R17 in-process tests | **PASSED** | `55` passed total across all `17` test files |
+| Multi-container Compose + HAProxy + live Prometheus/Loki/Tempo failover | **NOT RUN** | Live container runtime (`infra/compose.yaml`) not executed in Windows sandbox |
+
+---
+
+## 3. Mentor Demonstration Sequence (Local)
+
+1. Configure `DATABASE_URL`, `GEMINI_API_KEY`, and `GEMINI_MODEL` in `backend/.env`.
+2. Start backend API (`uvicorn cha_bagan.adapters.api:app --host 0.0.0.0 --port 8000`) and worker (`python -m cha_bagan.adapters.worker`).
+3. Call `POST /api/v1/scenarios/A/runs` with `{"adapter": "llm", "auto_investigate": true}` to start an isolated run, inspect calculated SLO burn, and inspect Gemini tool calls (`GET /api/v1/agent/runs/{id}`) + RAG provenance.
+4. Create remediation plan (`POST /incidents/{id}/plans`), approve (`POST /incidents/{id}/approvals`), execute (`POST /incidents/{id}/actions` with UUID `idempotency_key`), run independent verification (`POST /incidents/{id}/verification`), and close (`POST /incidents/{id}/closure`).
+5. Toggle kill switch (`POST /controls/kill-switch` `{"engaged": true}`) to confirm instant `L0` lock across shared PostgreSQL settings.

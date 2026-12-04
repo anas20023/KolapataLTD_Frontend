@@ -1,15 +1,31 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import os
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import JSON, Boolean, DateTime, Float, String, Text, create_engine, select, text
+from dotenv import load_dotenv
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    DateTime,
+    Float,
+    Integer,
+    String,
+    Text,
+    create_engine,
+    or_,
+    select,
+    text,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from cha_bagan.domain.models import (
+    AutonomyLevel,
     ConfigRevision,
     HistoryEvent,
     IdempotencyClass,
@@ -20,6 +36,7 @@ from cha_bagan.domain.models import (
 )
 
 ENV_PATH = Path(__file__).resolve().parents[3] / ".env"
+load_dotenv(ENV_PATH, override=False)
 
 
 def normalize_database_url(url: str) -> str:
@@ -46,8 +63,102 @@ def load_database_url() -> str:
     return normalize_database_url(env_url)
 
 
+def compute_action_digest(actions: list[dict[str, Any]], ladder_level: str) -> str:
+    canonical = json.dumps({"actions": actions, "ladder_level": ladder_level}, sort_keys=True)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+
+
 class Base(DeclarativeBase):
     pass
+
+
+class PlatformSettingsRow(Base):
+    __tablename__ = "platform_settings"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    autonomy_level: Mapped[str] = mapped_column(String(16), default="L1")
+    kill_switch_engaged: Mapped[bool] = mapped_column(Boolean, default=False)
+    updated_by: Mapped[str] = mapped_column(String(128), default="system")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
+
+
+class SimulationRunRow(Base):
+    __tablename__ = "simulation_runs"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    seed_incident_id: Mapped[str] = mapped_column(String(64), index=True)
+    incident_id: Mapped[str] = mapped_column(String(64), index=True)
+    scenario_ref: Mapped[str] = mapped_column(String(32))
+    sim_clock_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    phase: Mapped[str] = mapped_column(String(32), default="pre_action")
+    status: Mapped[str] = mapped_column(String(32), default="ACTIVE")
+    adapter_mode: Mapped[str] = mapped_column(String(32), default="fixture")
+    controller_state: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
+
+
+class AgentRunRow(Base):
+    __tablename__ = "agent_runs"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    run_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    incident_id: Mapped[str] = mapped_column(String(64), index=True)
+    adapter: Mapped[str] = mapped_column(String(32))
+    status: Mapped[str] = mapped_column(String(32))
+    steps_used: Mapped[int] = mapped_column(Integer, default=0)
+    max_steps: Mapped[int] = mapped_column(Integer, default=12)
+    tool_calls_used: Mapped[int] = mapped_column(Integer, default=0)
+    max_tool_calls: Mapped[int] = mapped_column(Integer, default=30)
+    tokens_used: Mapped[int] = mapped_column(Integer, default=0)
+    max_tokens: Mapped[int] = mapped_column(Integer, default=60000)
+    termination_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    injection_flags: Mapped[list[str]] = mapped_column(JSON, default=list)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AgentStepRow(Base):
+    __tablename__ = "agent_steps"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    agent_run_id: Mapped[str] = mapped_column(String(64), index=True)
+    step_number: Mapped[int] = mapped_column(Integer)
+    tool: Mapped[str] = mapped_column(String(64))
+    arguments: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    result: Mapped[str] = mapped_column(Text)
+    evidence_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
+    rag_chunk_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
+    guardrail_decisions: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    reasoning_summary: Mapped[str] = mapped_column(Text)
+    tokens: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
+
+
+class OperatorCorrectionRow(Base):
+    __tablename__ = "operator_corrections"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    incident_id: Mapped[str] = mapped_column(String(64), index=True)
+    run_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    original_cause: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    corrected_cause: Mapped[dict[str, Any]] = mapped_column(JSON)
+    evidence_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
+    actor: Mapped[str] = mapped_column(String(128))
+    rationale: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
+
+
+class SagaStepRow(Base):
+    __tablename__ = "saga_steps"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    incident_id: Mapped[str] = mapped_column(String(64), index=True)
+    plan_id: Mapped[str] = mapped_column(String(64))
+    step_order: Mapped[int] = mapped_column(Integer)
+    action: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(32))
+    details: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
 
 
 class IncidentRow(Base):
@@ -58,6 +169,7 @@ class IncidentRow(Base):
     severity: Mapped[str] = mapped_column(String(32))
     severity_reason: Mapped[str] = mapped_column(Text)
     status: Mapped[str] = mapped_column(String(32))
+    version: Mapped[int] = mapped_column(Integer, default=1)
     attributed_cause: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     blast_radius: Mapped[list[str]] = mapped_column(JSON, default=list)
     error_budget_consumed: Mapped[float] = mapped_column(Float, default=0.0)
@@ -80,9 +192,7 @@ class IdempotencyKeyRow(Base):
 
     key: Mapped[str] = mapped_column(String(128), primary_key=True)
     result: Mapped[dict[str, Any]] = mapped_column(JSON)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=lambda: datetime.now(UTC)
-    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
 
 
 class ObservationRow(Base):
@@ -93,6 +203,8 @@ class ObservationRow(Base):
     service: Mapped[str] = mapped_column(String(64), index=True)
     timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     payload: Mapped[dict[str, Any]] = mapped_column(JSON)
+    run_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    phase: Mapped[str] = mapped_column(String(32), default="pre_action")
 
 
 class ConfigRevisionRow(Base):
@@ -111,6 +223,8 @@ class ConfigRevisionRow(Base):
     committed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     message: Mapped[str] = mapped_column(Text)
     is_emergency: Mapped[bool] = mapped_column(Boolean, default=False)
+    run_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    source: Mapped[str] = mapped_column(String(32), default="git")
 
 
 class RemediationPlanRow(Base):
@@ -118,6 +232,7 @@ class RemediationPlanRow(Base):
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     incident_id: Mapped[str] = mapped_column(String(64), index=True)
+    version: Mapped[int] = mapped_column(Integer, default=1)
     actions: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
     ladder_level: Mapped[str] = mapped_column(String(64))
     idempotency_class: Mapped[str] = mapped_column(String(32))
@@ -125,6 +240,7 @@ class RemediationPlanRow(Base):
     blast_radius: Mapped[list[str]] = mapped_column(JSON, default=list)
     requires_approval: Mapped[bool] = mapped_column(Boolean)
     approval_state: Mapped[str] = mapped_column(String(32))
+    action_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
     approved_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
     rationale: Mapped[str | None] = mapped_column(Text, nullable=True)
 
@@ -136,9 +252,7 @@ class OutboxEventRow(Base):
     event_type: Mapped[str] = mapped_column(String(64))
     payload: Mapped[dict[str, Any]] = mapped_column(JSON)
     status: Mapped[str] = mapped_column(String(32), default="PENDING")
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=lambda: datetime.now(UTC)
-    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
 
 
 class WorkerHeartbeatRow(Base):
@@ -172,7 +286,81 @@ class SqlAlchemyAuditStore:
             conn.execute(text("SELECT 1"))
         return True
 
-    def save_incident(self, incident: Incident) -> None:
+    def get_platform_settings(self) -> dict[str, Any]:
+        default_level = os.getenv("DEFAULT_AUTONOMY") or os.getenv("DEFAULT_AUTONOMY_LEVEL", "L1")
+        default_kill = os.getenv("KILL_SWITCH", "false").lower() == "true"
+        with self._session_factory() as session:
+            row = session.get(PlatformSettingsRow, "global")
+            if row is None:
+                row = PlatformSettingsRow(
+                    id="global",
+                    autonomy_level=default_level,
+                    kill_switch_engaged=default_kill,
+                    updated_by="system",
+                    updated_at=datetime.now(UTC),
+                )
+                session.add(row)
+                session.commit()
+            return {
+                "autonomy": AutonomyLevel(row.autonomy_level),
+                "kill_switch_engaged": row.kill_switch_engaged,
+                "updated_by": row.updated_by,
+                "updated_at": row.updated_at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            }
+
+    def set_kill_switch(self, engaged: bool, actor: str = "operator") -> dict[str, Any]:
+        with self._session_factory() as session:
+            row = session.get(PlatformSettingsRow, "global")
+            now = datetime.now(UTC)
+            if row is None:
+                row = PlatformSettingsRow(
+                    id="global",
+                    autonomy_level=AutonomyLevel.L0.value if engaged else AutonomyLevel.L1.value,
+                    kill_switch_engaged=engaged,
+                    updated_by=actor,
+                    updated_at=now,
+                )
+                session.add(row)
+            else:
+                row.kill_switch_engaged = engaged
+                if engaged:
+                    row.autonomy_level = AutonomyLevel.L0.value
+                row.updated_by = actor
+                row.updated_at = now
+            session.commit()
+            return {
+                "autonomy": AutonomyLevel(row.autonomy_level),
+                "kill_switch_engaged": row.kill_switch_engaged,
+                "updated_by": row.updated_by,
+                "updated_at": row.updated_at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            }
+
+    def set_autonomy(self, level: AutonomyLevel, actor: str = "operator") -> dict[str, Any]:
+        with self._session_factory() as session:
+            row = session.get(PlatformSettingsRow, "global")
+            now = datetime.now(UTC)
+            if row is None:
+                row = PlatformSettingsRow(
+                    id="global",
+                    autonomy_level=level.value,
+                    kill_switch_engaged=False,
+                    updated_by=actor,
+                    updated_at=now,
+                )
+                session.add(row)
+            else:
+                row.autonomy_level = level.value
+                row.updated_by = actor
+                row.updated_at = now
+            session.commit()
+            return {
+                "autonomy": AutonomyLevel(row.autonomy_level),
+                "kill_switch_engaged": row.kill_switch_engaged,
+                "updated_by": row.updated_by,
+                "updated_at": row.updated_at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            }
+
+    def save_incident(self, incident: Incident, bump_version: bool = True) -> None:
         with self._session_factory() as session:
             row = session.get(IncidentRow, incident.id)
             if row is None:
@@ -182,6 +370,7 @@ class SqlAlchemyAuditStore:
                     severity=incident.severity.value,
                     severity_reason=incident.severity_reason,
                     status=incident.status.value,
+                    version=1,
                     attributed_cause=incident.attributed_cause,
                     blast_radius=incident.blast_radius,
                     error_budget_consumed=incident.error_budget_consumed,
@@ -193,6 +382,8 @@ class SqlAlchemyAuditStore:
                 row.severity = incident.severity.value
                 row.severity_reason = incident.severity_reason
                 row.status = incident.status.value
+                if bump_version:
+                    row.version = (row.version or 1) + 1
                 row.attributed_cause = incident.attributed_cause
                 row.blast_radius = incident.blast_radius
                 row.error_budget_consumed = incident.error_budget_consumed
@@ -204,6 +395,11 @@ class SqlAlchemyAuditStore:
             row = session.get(IncidentRow, incident_id)
             return self._to_incident(row) if row else None
 
+    def get_incident_version(self, incident_id: str) -> int:
+        with self._session_factory() as session:
+            row = session.get(IncidentRow, incident_id)
+            return row.version if row and row.version else 1
+
     def list_incidents(self) -> list[Incident]:
         with self._session_factory() as session:
             rows = session.scalars(select(IncidentRow)).all()
@@ -211,25 +407,25 @@ class SqlAlchemyAuditStore:
 
     def append_history(self, event: HistoryEvent) -> None:
         with self._session_factory() as session:
-            session.add(
-                HistoryEventRow(
-                    id=event.id,
-                    entity_id=event.entity_id,
-                    event_type=event.event_type,
-                    actor=event.actor,
-                    timestamp=event.timestamp,
-                    note=event.note,
+            if session.get(HistoryEventRow, event.id) is None:
+                session.add(
+                    HistoryEventRow(
+                        id=event.id,
+                        entity_id=event.entity_id,
+                        event_type=event.event_type,
+                        actor=event.actor,
+                        timestamp=event.timestamp,
+                        note=event.note,
+                    )
                 )
-            )
-            session.commit()
+                session.commit()
 
     def get_history(self, entity_id: str) -> list[HistoryEvent]:
         with self._session_factory() as session:
-            rows = session.scalars(
-                select(HistoryEventRow)
-                .where(HistoryEventRow.entity_id == entity_id)
-                .order_by(HistoryEventRow.timestamp)
-            ).all()
+            stmt = select(HistoryEventRow)
+            if entity_id != "all":
+                stmt = stmt.where(HistoryEventRow.entity_id == entity_id)
+            rows = session.scalars(stmt.order_by(HistoryEventRow.timestamp.desc())).all()
             return [
                 HistoryEvent(
                     id=r.id,
@@ -242,6 +438,17 @@ class SqlAlchemyAuditStore:
                 for r in rows
             ]
 
+    def actions_in_last_hour(self, now_utc: datetime | None = None) -> int:
+        cutoff = (now_utc or datetime.now(UTC)) - timedelta(hours=1)
+        with self._session_factory() as session:
+            rows = session.scalars(
+                select(HistoryEventRow).where(
+                    HistoryEventRow.event_type == "action_executed",
+                    HistoryEventRow.timestamp >= cutoff,
+                )
+            ).all()
+            return len(rows)
+
     def get_idempotency_result(self, key: str) -> dict[str, Any] | None:
         with self._session_factory() as session:
             row = session.get(IdempotencyKeyRow, key)
@@ -253,17 +460,52 @@ class SqlAlchemyAuditStore:
                 session.add(IdempotencyKeyRow(key=key, result=result))
                 session.commit()
 
-    def save_observation(self, obs_id: str, kind: str, service: str, ts: datetime, payload: dict[str, Any]) -> None:
+    def save_observation(
+        self,
+        obs_id: str,
+        kind: str,
+        service: str,
+        ts: datetime,
+        payload: dict[str, Any],
+        run_id: str | None = None,
+        phase: str = "pre_action",
+    ) -> None:
         with self._session_factory() as session:
             if session.get(ObservationRow, obs_id) is None:
-                session.add(ObservationRow(id=obs_id, kind=kind, service=service, timestamp=ts, payload=payload))
+                session.add(
+                    ObservationRow(
+                        id=obs_id,
+                        kind=kind,
+                        service=service,
+                        timestamp=ts,
+                        payload=payload,
+                        run_id=run_id,
+                        phase=phase,
+                    )
+                )
                 session.commit()
 
-    def list_observations(self, service: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+    def list_observations(
+        self,
+        service: str | None = None,
+        limit: int = 50,
+        kind: str | None = None,
+        run_id: str | None = None,
+        phase: str | None = None,
+        max_ts: datetime | None = None,
+    ) -> list[dict[str, Any]]:
         with self._session_factory() as session:
             stmt = select(ObservationRow)
             if service:
                 stmt = stmt.where(ObservationRow.service == service)
+            if kind:
+                stmt = stmt.where(ObservationRow.kind == kind)
+            if run_id is not None:
+                stmt = stmt.where(or_(ObservationRow.run_id == run_id, ObservationRow.run_id.is_(None)))
+            if phase is not None:
+                stmt = stmt.where(ObservationRow.phase == phase)
+            if max_ts is not None:
+                stmt = stmt.where(ObservationRow.timestamp <= max_ts)
             rows = session.scalars(stmt.order_by(ObservationRow.timestamp).limit(limit)).all()
             return [
                 {
@@ -272,11 +514,18 @@ class SqlAlchemyAuditStore:
                     "service": r.service,
                     "timestamp": r.timestamp.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
                     "payload": r.payload,
+                    "run_id": r.run_id,
+                    "phase": r.phase,
                 }
                 for r in rows
             ]
 
-    def save_revision(self, rev: ConfigRevision) -> None:
+    def save_revision(
+        self,
+        rev: ConfigRevision,
+        run_id: str | None = None,
+        source: str = "git",
+    ) -> None:
         with self._session_factory() as session:
             if session.get(ConfigRevisionRow, rev.id) is None:
                 session.add(
@@ -294,15 +543,30 @@ class SqlAlchemyAuditStore:
                         committed_at=rev.committed_at,
                         message=rev.message,
                         is_emergency=rev.is_emergency,
+                        run_id=run_id,
+                        source=source,
                     )
                 )
                 session.commit()
 
-    def list_revisions(self, object_name: str | None = None, limit: int = 50) -> list[ConfigRevision]:
+    def list_revisions(
+        self,
+        object_name: str | None = None,
+        limit: int = 50,
+        source: str | None = None,
+        run_id: str | None = None,
+        max_ts: datetime | None = None,
+    ) -> list[ConfigRevision]:
         with self._session_factory() as session:
             stmt = select(ConfigRevisionRow)
             if object_name:
                 stmt = stmt.where(ConfigRevisionRow.object_name == object_name)
+            if source:
+                stmt = stmt.where(ConfigRevisionRow.source == source)
+            if run_id is not None:
+                stmt = stmt.where(or_(ConfigRevisionRow.run_id == run_id, ConfigRevisionRow.run_id.is_(None)))
+            if max_ts is not None:
+                stmt = stmt.where(ConfigRevisionRow.committed_at <= max_ts)
             rows = session.scalars(stmt.order_by(ConfigRevisionRow.committed_at.desc()).limit(limit)).all()
             return [
                 ConfigRevision(
@@ -325,13 +589,54 @@ class SqlAlchemyAuditStore:
                 for r in rows
             ]
 
-    def save_plan(self, plan: RemediationPlan, approved_by: str | None = None, rationale: str | None = None) -> None:
+    def list_revisions_meta(
+        self,
+        source: str | None = None,
+        object_name: str | None = None,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        with self._session_factory() as session:
+            stmt = select(ConfigRevisionRow)
+            if source:
+                stmt = stmt.where(ConfigRevisionRow.source == source)
+            if object_name:
+                stmt = stmt.where(ConfigRevisionRow.object_name == object_name)
+            rows = session.scalars(stmt.order_by(ConfigRevisionRow.committed_at.desc()).limit(limit)).all()
+            return [
+                {
+                    "id": r.id,
+                    "source": r.source,
+                    "object_kind": r.object_kind,
+                    "object_name": r.object_name,
+                    "field_name": r.field_name,
+                    "previous_value": r.previous_value,
+                    "current_value": r.current_value,
+                    "commit_sha": r.commit_sha,
+                    "author": r.author,
+                    "committed_at": r.committed_at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "message": r.message,
+                    "is_emergency": r.is_emergency,
+                    "repository": r.repository,
+                    "path": r.path,
+                }
+                for r in rows
+            ]
+
+    def save_plan(
+        self,
+        plan: RemediationPlan,
+        approved_by: str | None = None,
+        rationale: str | None = None,
+        version: int = 1,
+    ) -> None:
+        digest = compute_action_digest(plan.actions, plan.ladder_level)
         with self._session_factory() as session:
             row = session.get(RemediationPlanRow, plan.id)
             if row is None:
                 row = RemediationPlanRow(
                     id=plan.id,
                     incident_id=plan.incident_id,
+                    version=version,
                     actions=plan.actions,
                     ladder_level=plan.ladder_level,
                     idempotency_class=plan.idempotency_class.value,
@@ -339,6 +644,7 @@ class SqlAlchemyAuditStore:
                     blast_radius=plan.blast_radius,
                     requires_approval=plan.requires_approval,
                     approval_state=plan.approval_state,
+                    action_digest=digest,
                     approved_by=approved_by,
                     rationale=rationale,
                 )
@@ -346,6 +652,7 @@ class SqlAlchemyAuditStore:
             else:
                 row.actions = plan.actions
                 row.approval_state = plan.approval_state
+                row.action_digest = digest
                 row.approved_by = approved_by
                 row.rationale = rationale
             session.commit()
@@ -353,21 +660,244 @@ class SqlAlchemyAuditStore:
     def get_latest_plan(self, incident_id: str) -> RemediationPlan | None:
         with self._session_factory() as session:
             row = session.scalars(
-                select(RemediationPlanRow).where(RemediationPlanRow.incident_id == incident_id)
+                select(RemediationPlanRow)
+                .where(RemediationPlanRow.incident_id == incident_id)
+                .order_by(RemediationPlanRow.version.desc())
             ).first()
+            return self._to_plan(row) if row else None
+
+    def get_plan_row(self, plan_id: str) -> dict[str, Any] | None:
+        with self._session_factory() as session:
+            row = session.get(RemediationPlanRow, plan_id)
             if row is None:
                 return None
-            return RemediationPlan(
-                id=row.id,
-                incident_id=row.incident_id,
-                actions=list(row.actions or []),
-                ladder_level=row.ladder_level,
-                idempotency_class=IdempotencyClass(row.idempotency_class),
-                reversibility=row.reversibility,
-                blast_radius=list(row.blast_radius or []),
-                requires_approval=row.requires_approval,
-                approval_state=row.approval_state,
+            return {
+                "id": row.id,
+                "incident_id": row.incident_id,
+                "version": row.version,
+                "actions": list(row.actions or []),
+                "ladder_level": row.ladder_level,
+                "idempotency_class": row.idempotency_class,
+                "reversibility": row.reversibility,
+                "blast_radius": list(row.blast_radius or []),
+                "requires_approval": row.requires_approval,
+                "approval_state": row.approval_state,
+                "action_digest": row.action_digest or compute_action_digest(list(row.actions or []), row.ladder_level),
+                "approved_by": row.approved_by,
+                "rationale": row.rationale,
+            }
+
+    def list_all_plans(self) -> list[dict[str, Any]]:
+        with self._session_factory() as session:
+            rows = session.scalars(select(RemediationPlanRow)).all()
+            return [
+                {
+                    "id": r.id,
+                    "incident_id": r.incident_id,
+                    "version": r.version,
+                    "actions": list(r.actions or []),
+                    "ladder_level": r.ladder_level,
+                    "idempotency_class": r.idempotency_class,
+                    "reversibility": r.reversibility,
+                    "blast_radius": list(r.blast_radius or []),
+                    "requires_approval": r.requires_approval,
+                    "approval_state": r.approval_state,
+                    "action_digest": r.action_digest or compute_action_digest(list(r.actions or []), r.ladder_level),
+                    "approved_by": r.approved_by,
+                    "rationale": r.rationale,
+                }
+                for r in rows
+            ]
+
+    def create_simulation_run(
+        self,
+        *,
+        run_id: str,
+        seed_incident_id: str,
+        incident_id: str,
+        scenario_ref: str,
+        sim_clock_utc: datetime,
+        adapter_mode: str,
+        controller_state: dict[str, Any],
+    ) -> dict[str, Any]:
+        with self._session_factory() as session:
+            row = SimulationRunRow(
+                id=run_id,
+                seed_incident_id=seed_incident_id,
+                incident_id=incident_id,
+                scenario_ref=scenario_ref,
+                sim_clock_utc=sim_clock_utc,
+                phase="pre_action",
+                status="ACTIVE",
+                adapter_mode=adapter_mode,
+                controller_state=controller_state,
+                created_at=datetime.now(UTC),
             )
+            session.add(row)
+            session.commit()
+            return self._to_sim_run(row)
+
+    def get_simulation_run_for_incident(self, incident_id: str) -> dict[str, Any] | None:
+        with self._session_factory() as session:
+            row = session.scalars(
+                select(SimulationRunRow)
+                .where(SimulationRunRow.incident_id == incident_id)
+                .order_by(SimulationRunRow.created_at.desc())
+            ).first()
+            return self._to_sim_run(row) if row else None
+
+    def get_simulation_run(self, run_id: str) -> dict[str, Any] | None:
+        with self._session_factory() as session:
+            row = session.get(SimulationRunRow, run_id)
+            return self._to_sim_run(row) if row else None
+
+    def advance_simulation_phase(self, run_id: str, phase: str, new_clock_utc: datetime | None = None) -> dict[str, Any] | None:
+        with self._session_factory() as session:
+            row = session.get(SimulationRunRow, run_id)
+            if row is None:
+                return None
+            row.phase = phase
+            if new_clock_utc is not None:
+                row.sim_clock_utc = new_clock_utc
+            session.commit()
+            return self._to_sim_run(row)
+
+    def save_agent_run(self, run: dict[str, Any]) -> None:
+        with self._session_factory() as session:
+            row = session.get(AgentRunRow, run["id"])
+            if row is None:
+                row = AgentRunRow(
+                    id=run["id"],
+                    run_id=run.get("run_id"),
+                    incident_id=run["incident_id"],
+                    adapter=run["adapter"],
+                    status=run["status"],
+                    steps_used=run.get("steps_used", 0),
+                    max_steps=run.get("max_steps", 12),
+                    tool_calls_used=run.get("tool_calls_used", 0),
+                    max_tool_calls=run.get("max_tool_calls", 30),
+                    tokens_used=run.get("tokens_used", 0),
+                    max_tokens=run.get("max_tokens", 60000),
+                    termination_reason=run.get("termination_reason"),
+                    injection_flags=run.get("injection_flags", []),
+                    started_at=run.get("started_at", datetime.now(UTC)),
+                    finished_at=run.get("finished_at"),
+                )
+                session.add(row)
+            else:
+                row.status = run["status"]
+                row.steps_used = run.get("steps_used", row.steps_used)
+                row.tool_calls_used = run.get("tool_calls_used", row.tool_calls_used)
+                row.tokens_used = run.get("tokens_used", row.tokens_used)
+                row.termination_reason = run.get("termination_reason", row.termination_reason)
+                row.injection_flags = run.get("injection_flags", row.injection_flags)
+                row.finished_at = run.get("finished_at", row.finished_at)
+            session.commit()
+
+    def get_agent_run(self, agent_run_id: str) -> dict[str, Any] | None:
+        with self._session_factory() as session:
+            row = session.get(AgentRunRow, agent_run_id)
+            return self._to_agent_run(row) if row else None
+
+    def list_agent_runs(self, incident_id: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+        with self._session_factory() as session:
+            stmt = select(AgentRunRow)
+            if incident_id:
+                stmt = stmt.where(AgentRunRow.incident_id == incident_id)
+            rows = session.scalars(stmt.order_by(AgentRunRow.started_at.desc()).limit(limit)).all()
+            return [self._to_agent_run(r) for r in rows]
+
+    def save_agent_step(self, step: dict[str, Any]) -> None:
+        with self._session_factory() as session:
+            session.add(
+                AgentStepRow(
+                    id=step["id"],
+                    agent_run_id=step["agent_run_id"],
+                    step_number=step["step_number"],
+                    tool=step["tool"],
+                    arguments=step.get("arguments", {}),
+                    result=step.get("result", ""),
+                    evidence_ids=step.get("evidence_ids", []),
+                    rag_chunk_ids=step.get("rag_chunk_ids", []),
+                    guardrail_decisions=step.get("guardrail_decisions", []),
+                    reasoning_summary=step.get("reasoning_summary", ""),
+                    tokens=step.get("tokens", 0),
+                    created_at=step.get("created_at", datetime.now(UTC)),
+                )
+            )
+            session.commit()
+
+    def list_agent_steps(self, agent_run_id: str) -> list[dict[str, Any]]:
+        with self._session_factory() as session:
+            rows = session.scalars(
+                select(AgentStepRow).where(AgentStepRow.agent_run_id == agent_run_id).order_by(AgentStepRow.step_number)
+            ).all()
+            return [
+                {
+                    "id": r.id,
+                    "agent_run_id": r.agent_run_id,
+                    "step": r.step_number,
+                    "tool": r.tool,
+                    "arguments": r.arguments,
+                    "result": r.result,
+                    "evidence_ids": r.evidence_ids,
+                    "rag_chunk_ids": r.rag_chunk_ids,
+                    "guardrails": r.guardrail_decisions,
+                    "reasoning_summary": r.reasoning_summary,
+                    "tokens": r.tokens,
+                }
+                for r in rows
+            ]
+
+    def save_correction(self, corr: dict[str, Any]) -> None:
+        with self._session_factory() as session:
+            session.add(
+                OperatorCorrectionRow(
+                    id=corr["id"],
+                    incident_id=corr["incident_id"],
+                    run_id=corr.get("run_id"),
+                    original_cause=corr.get("original_cause"),
+                    corrected_cause=corr["corrected_cause"],
+                    evidence_ids=corr.get("evidence_ids", []),
+                    actor=corr["actor"],
+                    rationale=corr.get("rationale", ""),
+                    created_at=datetime.now(UTC),
+                )
+            )
+            session.commit()
+
+    def save_saga_step(self, step: dict[str, Any]) -> None:
+        with self._session_factory() as session:
+            session.add(
+                SagaStepRow(
+                    id=step["id"],
+                    incident_id=step["incident_id"],
+                    plan_id=step["plan_id"],
+                    step_order=step["step_order"],
+                    action=step["action"],
+                    status=step["status"],
+                    details=step.get("details", {}),
+                    created_at=datetime.now(UTC),
+                )
+            )
+            session.commit()
+
+    def list_saga_steps(self, incident_id: str) -> list[dict[str, Any]]:
+        with self._session_factory() as session:
+            rows = session.scalars(
+                select(SagaStepRow).where(SagaStepRow.incident_id == incident_id).order_by(SagaStepRow.step_order)
+            ).all()
+            return [
+                {
+                    "id": r.id,
+                    "plan_id": r.plan_id,
+                    "step_order": r.step_order,
+                    "action": r.action,
+                    "status": r.status,
+                    "details": r.details,
+                }
+                for r in rows
+            ]
 
     def record_worker_heartbeat(self, worker_id: str, now_utc: datetime | None = None, status: str = "READY") -> None:
         ts = now_utc or datetime.now(UTC)
@@ -383,9 +913,7 @@ class SqlAlchemyAuditStore:
     def get_worker_heartbeat_age_s(self, now_utc: datetime | None = None) -> float | None:
         now = now_utc or datetime.now(UTC)
         with self._session_factory() as session:
-            row = session.scalars(
-                select(WorkerHeartbeatRow).order_by(WorkerHeartbeatRow.last_seen.desc())
-            ).first()
+            row = session.scalars(select(WorkerHeartbeatRow).order_by(WorkerHeartbeatRow.last_seen.desc())).first()
             if row is None:
                 return None
             last = row.last_seen.replace(tzinfo=UTC) if row.last_seen.tzinfo is None else row.last_seen
@@ -407,12 +935,7 @@ class SqlAlchemyAuditStore:
 
     def claim_pending_outbox(self, limit: int = 10) -> list[dict[str, Any]]:
         with self._session_factory() as session:
-            stmt = (
-                select(OutboxEventRow)
-                .where(OutboxEventRow.status == "PENDING")
-                .order_by(OutboxEventRow.created_at)
-                .limit(limit)
-            )
+            stmt = select(OutboxEventRow).where(OutboxEventRow.status == "PENDING").order_by(OutboxEventRow.created_at).limit(limit)
             if not str(self.engine.url).startswith("sqlite"):
                 stmt = stmt.with_for_update(skip_locked=True)
             rows = session.scalars(stmt).all()
@@ -485,3 +1008,53 @@ class SqlAlchemyAuditStore:
             error_budget_consumed=row.error_budget_consumed,
             error_budget_remaining=row.error_budget_remaining,
         )
+
+    @staticmethod
+    def _to_plan(row: RemediationPlanRow) -> RemediationPlan:
+        return RemediationPlan(
+            id=row.id,
+            incident_id=row.incident_id,
+            actions=list(row.actions or []),
+            ladder_level=row.ladder_level,
+            idempotency_class=IdempotencyClass(row.idempotency_class),
+            reversibility=row.reversibility,
+            blast_radius=list(row.blast_radius or []),
+            requires_approval=row.requires_approval,
+            approval_state=row.approval_state,
+        )
+
+    @staticmethod
+    def _to_sim_run(row: SimulationRunRow) -> dict[str, Any]:
+        return {
+            "id": row.id,
+            "seed_incident_id": row.seed_incident_id,
+            "incident_id": row.incident_id,
+            "scenario_ref": row.scenario_ref,
+            "sim_clock_utc": row.sim_clock_utc.replace(tzinfo=UTC)
+            if row.sim_clock_utc.tzinfo is None
+            else row.sim_clock_utc,
+            "phase": row.phase,
+            "status": row.status,
+            "adapter_mode": row.adapter_mode,
+            "controller_state": row.controller_state or {},
+        }
+
+    @staticmethod
+    def _to_agent_run(row: AgentRunRow) -> dict[str, Any]:
+        return {
+            "id": row.id,
+            "run_id": row.run_id,
+            "incident_id": row.incident_id,
+            "adapter": row.adapter,
+            "status": row.status,
+            "steps_used": row.steps_used,
+            "max_steps": row.max_steps,
+            "tool_calls_used": row.tool_calls_used,
+            "max_tool_calls": row.max_tool_calls,
+            "tokens_used": row.tokens_used,
+            "max_tokens": row.max_tokens,
+            "termination_reason": row.termination_reason,
+            "injection_flags": list(row.injection_flags or []),
+            "started_at": row.started_at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "finished_at": row.finished_at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ") if row.finished_at else None,
+        }

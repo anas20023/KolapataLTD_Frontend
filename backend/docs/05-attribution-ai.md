@@ -1,5 +1,7 @@
 # Backend phase 05 — Attribution Ai
 
+> **P5 Alignment Note (`2026-12-05`)**: Superseded for AI provider wiring by [METHODOLOGY_AUDIT.md](METHODOLOGY_AUDIT.md) and [ADR-0006](adr/0006-gemini-native-tools-hybrid-rag-and-simulation-isolation.md): use native `google-genai` `FunctionDeclaration` + manual multi-turn tool dispatch (`GEMINI_API_KEY`, `GEMINI_MODEL`), hybrid RAG (`search_knowledge` with zero leaked ground truth), and `config/agent.yaml` budgets (starter defaults: `max_steps=12`, `max_tool_calls=30`, `max_tokens=60000`, `wall_time_seconds=300`, `max_identical_plans=2`, `max_actions_per_hour=3`). Legacy `backend/src/ops/` paths map to actual `backend/src/cha_bagan/`.
+
 ## Goal
 Implement evidence-grounded attribution R2/R10 and bounded AI R15/R16.
 

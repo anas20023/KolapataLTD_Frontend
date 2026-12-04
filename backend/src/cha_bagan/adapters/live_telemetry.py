@@ -1,0 +1,66 @@
+from __future__ import annotations
+
+import os
+from typing import Any
+
+import httpx
+
+
+class LiveTelemetryAdapter:
+    """HTTPX adapters for local Prometheus, Loki, and Tempo backends (never queries production)."""
+
+    def __init__(
+        self,
+        prometheus_url: str | None = None,
+        loki_url: str | None = None,
+        tempo_url: str | None = None,
+        timeout_s: float = 5.0,
+    ) -> None:
+        self.prometheus_url = (prometheus_url or os.getenv("PROMETHEUS_URL", "")).rstrip("/")
+        self.loki_url = (loki_url or os.getenv("LOKI_URL", "")).rstrip("/")
+        self.tempo_url = (tempo_url or os.getenv("TEMPO_URL", "")).rstrip("/")
+        self.timeout_s = timeout_s
+
+    def query_prometheus_range(self, query: str, start: str, end: str, step: str = "60s") -> dict[str, Any]:
+        if not self.prometheus_url:
+            return {"status": "degraded", "reason": "PROMETHEUS_URL not configured", "result": []}
+        try:
+            r = httpx.get(
+                f"{self.prometheus_url}/api/v1/query_range",
+                params={"query": query, "start": start, "end": end, "step": step},
+                timeout=self.timeout_s,
+            )
+            r.raise_for_status()
+            data = r.json().get("data", {}).get("result", [])
+            return {"status": "ok", "query": query, "result": data}
+        except (httpx.HTTPError, ValueError) as exc:
+            return {"status": "degraded", "reason": f"{type(exc).__name__}: {exc}", "result": []}
+
+    def query_loki_range(self, query: str, start: str, end: str, limit: int = 50) -> dict[str, Any]:
+        if not self.loki_url:
+            return {"status": "degraded", "reason": "LOKI_URL not configured", "result": []}
+        try:
+            r = httpx.get(
+                f"{self.loki_url}/loki/api/v1/query_range",
+                params={"query": query, "start": start, "end": end, "limit": limit},
+                timeout=self.timeout_s,
+            )
+            r.raise_for_status()
+            data = r.json().get("data", {}).get("result", [])
+            return {"status": "ok", "query": query, "result": data}
+        except (httpx.HTTPError, ValueError) as exc:
+            return {"status": "degraded", "reason": f"{type(exc).__name__}: {exc}", "result": []}
+
+    def search_tempo_traces(self, traceql: str, limit: int = 20) -> dict[str, Any]:
+        if not self.tempo_url:
+            return {"status": "degraded", "reason": "TEMPO_URL not configured", "traces": []}
+        try:
+            r = httpx.get(
+                f"{self.tempo_url}/api/search",
+                params={"q": traceql, "limit": limit},
+                timeout=self.timeout_s,
+            )
+            r.raise_for_status()
+            return {"status": "ok", "query": traceql, "traces": r.json().get("traces", [])}
+        except (httpx.HTTPError, ValueError) as exc:
+            return {"status": "degraded", "reason": f"{type(exc).__name__}: {exc}", "traces": []}
