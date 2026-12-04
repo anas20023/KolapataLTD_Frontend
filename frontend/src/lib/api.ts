@@ -6,7 +6,7 @@ import type {
 } from "@/types/api";
 
 const DEFAULT_API_ORIGIN = "http://127.0.0.1:8000";
-const DEFAULT_TIMEOUT_MS = 10_000;
+const DEFAULT_TIMEOUT_MS = 30_000;
 const PENDING_IDEMPOTENCY_STORAGE_KEY = "cha-bagan-pending-idempotency-keys";
 
 export function getBackendOrigin(): string {

@@ -85,7 +85,9 @@ export function TopBar() {
         void queryClient.invalidateQueries({ queryKey: queryKeys.alerts });
       },
       onGap: () => {
-        void queryClient.invalidateQueries();
+        void queryClient.invalidateQueries({ queryKey: queryKeys.platformStatus });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.alerts });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.approvals });
       },
     });
   }, [queryClient]);

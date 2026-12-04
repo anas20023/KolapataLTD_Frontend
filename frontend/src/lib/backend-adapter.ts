@@ -1,4 +1,4 @@
-import { apiFetch, isMockModeEnabled } from "@/lib/api";
+import { apiFetch, apiFetchEnvelope, isMockModeEnabled } from "@/lib/api";
 import type {
   AgentRunDetailDto,
   AgentRunDto,
@@ -17,16 +17,38 @@ import type {
   TopologyDto,
 } from "@/types/api";
 
+async function fetchPaginatedList<T>(
+  path: string,
+  signal?: AbortSignal
+): Promise<PaginatedResponse<T>> {
+  const { data, meta } = await apiFetchEnvelope<T[] | PaginatedResponse<T>>(
+    path,
+    { signal }
+  );
+
+  if (!Array.isArray(data)) {
+    return data;
+  }
+
+  return {
+    items: data,
+    total: meta?.pagination?.total_items ?? data.length,
+    next_cursor: meta?.pagination?.next_cursor ?? null,
+    source: isMockModeEnabled() ? "mock" : "live",
+    pagination: meta?.pagination ?? null,
+  };
+}
+
 export async function fetchServices(
   signal?: AbortSignal
 ): Promise<PaginatedResponse<ServiceDto>> {
-  return apiFetch<PaginatedResponse<ServiceDto>>("/api/v1/services", { signal });
+  return fetchPaginatedList<ServiceDto>("/api/v1/services", signal);
 }
 
 export async function fetchSlo(
   signal?: AbortSignal
 ): Promise<PaginatedResponse<SloServiceDto>> {
-  return apiFetch<PaginatedResponse<SloServiceDto>>("/api/v1/slo", { signal });
+  return fetchPaginatedList<SloServiceDto>("/api/v1/slo", signal);
 }
 
 export async function fetchObservations(
@@ -37,9 +59,9 @@ export async function fetchObservations(
   const qs = new URLSearchParams({ limit: String(limit) });
   if (filters?.kind) qs.set("kind", filters.kind);
   if (filters?.service) qs.set("service", filters.service);
-  return apiFetch<PaginatedResponse<ObservationDto>>(
+  return fetchPaginatedList<ObservationDto>(
     `/api/v1/observations?${qs.toString()}`,
-    { signal }
+    signal
   );
 }
 
@@ -51,9 +73,9 @@ export async function fetchRevisions(
   const qs = new URLSearchParams({ limit: String(limit) });
   if (filters?.source) qs.set("source", filters.source);
   if (filters?.object_name) qs.set("object_name", filters.object_name);
-  return apiFetch<PaginatedResponse<RevisionDto>>(
+  return fetchPaginatedList<RevisionDto>(
     `/api/v1/revisions?${qs.toString()}`,
-    { signal }
+    signal
   );
 }
 
@@ -76,9 +98,9 @@ export async function fetchIncidents(
   if (filters?.severity) qs.set("severity", filters.severity);
   if (filters?.status) qs.set("status", filters.status);
   if (filters?.service) qs.set("service", filters.service);
-  return apiFetch<PaginatedResponse<IncidentSummaryDto>>(
+  return fetchPaginatedList<IncidentSummaryDto>(
     `/api/v1/incidents?${qs.toString()}`,
-    { signal }
+    signal
   );
 }
 
@@ -97,9 +119,9 @@ export async function fetchHistory(
   limit = 20,
   signal?: AbortSignal
 ): Promise<PaginatedResponse<HistoryEventDto>> {
-  return apiFetch<PaginatedResponse<HistoryEventDto>>(
+  return fetchPaginatedList<HistoryEventDto>(
     `/api/v1/history/${encodeURIComponent(entityId)}?limit=${limit}`,
-    { signal }
+    signal
   );
 }
 
@@ -129,13 +151,13 @@ export async function fetchMetricsText(signal?: AbortSignal): Promise<string> {
 export async function fetchApprovals(
   signal?: AbortSignal
 ): Promise<PaginatedResponse<ApprovalDto>> {
-  return apiFetch<PaginatedResponse<ApprovalDto>>("/api/v1/approvals", { signal });
+  return fetchPaginatedList<ApprovalDto>("/api/v1/approvals", signal);
 }
 
 export async function fetchAgentRuns(
   signal?: AbortSignal
 ): Promise<PaginatedResponse<AgentRunDto>> {
-  return apiFetch<PaginatedResponse<AgentRunDto>>("/api/v1/agent/runs", { signal });
+  return fetchPaginatedList<AgentRunDto>("/api/v1/agent/runs", signal);
 }
 
 export async function fetchAgentRunDetail(
@@ -151,11 +173,11 @@ export async function fetchAgentRunDetail(
 export async function fetchAlerts(
   signal?: AbortSignal
 ): Promise<PaginatedResponse<AlertDto>> {
-  return apiFetch<PaginatedResponse<AlertDto>>("/api/v1/alerts", { signal });
+  return fetchPaginatedList<AlertDto>("/api/v1/alerts", signal);
 }
 
 export async function fetchScenarios(
   signal?: AbortSignal
 ): Promise<PaginatedResponse<ScenarioDto>> {
-  return apiFetch<PaginatedResponse<ScenarioDto>>("/api/v1/scenarios", { signal });
+  return fetchPaginatedList<ScenarioDto>("/api/v1/scenarios", signal);
 }

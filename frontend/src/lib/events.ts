@@ -24,7 +24,7 @@ export function subscribeConsoleEvents(callbacks: EventStreamCallbacks): () => v
     return () => {};
   }
 
-  const sseEnabled = process.env.NEXT_PUBLIC_ENABLE_SSE !== "false";
+  const sseEnabled = process.env.NEXT_PUBLIC_ENABLE_SSE === "true";
 
   let closed = false;
   let lastEventId: string | null = null;
@@ -79,8 +79,8 @@ export function subscribeConsoleEvents(callbacks: EventStreamCallbacks): () => v
       eventSource = null;
       if (closed) return;
       callbacks.onStateChange("reconnecting");
-      startPolling(5000);
-      reconnectTimer = window.setTimeout(connectSse, 5000);
+      startPolling(30_000);
+      reconnectTimer = window.setTimeout(connectSse, 15_000);
     };
   };
 
@@ -94,7 +94,7 @@ export function subscribeConsoleEvents(callbacks: EventStreamCallbacks): () => v
       if (sseEnabled && !eventSource) {
         connectSse();
       } else if (!sseEnabled) {
-        startPolling(10_000);
+        startPolling(30_000);
       }
     }
   };
@@ -104,7 +104,7 @@ export function subscribeConsoleEvents(callbacks: EventStreamCallbacks): () => v
   if (sseEnabled) {
     connectSse();
   } else {
-    startPolling(10_000);
+    startPolling(30_000);
   }
 
   return () => {

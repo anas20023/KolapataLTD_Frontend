@@ -18,11 +18,12 @@ export function DataSourceBanner({
   hasStaleData?: boolean;
 }) {
   if (error instanceof ApiError && error.isUnavailable && hasStaleData) {
+    const isTimeout = error.code === "REQUEST_TIMEOUT";
     return (
       <Alert className="border-status-review/40 bg-status-review/10">
         <AlertTriangle className="size-4 text-status-review" aria-hidden="true" />
         <AlertTitle className="text-xs font-semibold">
-          Stale Snapshot (Backend 503)
+          {isTimeout ? "Stale Snapshot (Request Timeout)" : "Stale Snapshot (Backend 503)"}
         </AlertTitle>
         <AlertDescription className="text-xs">
           {error.detail || error.message} Showing last known cached telemetry.

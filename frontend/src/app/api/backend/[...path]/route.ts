@@ -41,7 +41,6 @@ async function forwardToBackend(
       cache: "no-store",
     });
 
-    const responseText = await upstream.text();
     const responseHeaders = new Headers();
     const upstreamContentType =
       upstream.headers.get("content-type") || "application/json";
@@ -51,6 +50,15 @@ async function forwardToBackend(
       responseHeaders.set("x-request-id", upstreamRequestId);
     }
 
+    if (upstreamContentType.includes("text/event-stream") && upstream.body) {
+      responseHeaders.set("cache-control", "no-cache, no-transform");
+      return new NextResponse(upstream.body, {
+        status: upstream.status,
+        headers: responseHeaders,
+      });
+    }
+
+    const responseText = await upstream.text();
     return new NextResponse(responseText, {
       status: upstream.status,
       headers: responseHeaders,

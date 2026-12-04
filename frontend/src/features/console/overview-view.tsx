@@ -50,9 +50,8 @@ export function OverviewView() {
   const platformQuery = usePlatformStatusQuery();
 
   const isLoading =
-    servicesQuery.isLoading ||
-    incidentsQuery.isLoading ||
-    sloQuery.isLoading ||
+    servicesQuery.isLoading &&
+    sloQuery.isLoading &&
     alertsQuery.isLoading;
 
   const firstError =
@@ -242,7 +241,19 @@ export function OverviewView() {
           </Link>
         </CardHeader>
         <CardContent>
-          {incidents.length === 0 ? (
+          {incidentsQuery.isLoading ? (
+            <LoadingState label="Loading incidents..." rows={4} />
+          ) : incidentsQuery.error && incidents.length === 0 ? (
+            <ErrorState
+              title="Unable to load incidents"
+              message={
+                incidentsQuery.error instanceof Error
+                  ? incidentsQuery.error.message
+                  : "Backend request timed out or failed"
+              }
+              onRetry={() => void incidentsQuery.refetch()}
+            />
+          ) : incidents.length === 0 ? (
             <EmptyState
               title="No active incidents"
               description="No incidents matched the current query."
