@@ -1,0 +1,44 @@
+# Backend-only agent rules, skills, and workspace docs (not needed by frontend dev)
+.agents/
+CLAUDE.md
+GEMINI.md
+DEVELOPER_RULE.md
+MEMORY.md
+TASKS.md
+PRD.md
+ARCHITECTURE.md
+RULES.md
+CHANGELOG.md
+
+# Python / environment / test / build artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+dist/
+build/
+*.db
+*.sqlite3
+
+# Secrets & credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+*secret*
+credentials*.json
+secrets/
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
