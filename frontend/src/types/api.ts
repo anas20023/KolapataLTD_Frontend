@@ -512,6 +512,8 @@ export interface AutonomousFeedItemDto {
     adapter: string;
     status: string;
     steps_used: number;
+    termination_reason?: string;
+    injection_flags?: string[];
   } | null;
   plan: {
     id: string;

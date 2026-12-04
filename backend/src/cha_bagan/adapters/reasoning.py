@@ -154,16 +154,22 @@ class DeterministicRulesReasoningAdapter:
             str(s.get("payload", {}).get("attributes", {}).get("response_flags", ""))
             for s in spans
         )
+        observed_subsets = " ".join(
+            str(s.get("payload", {}).get("attributes", {}).get("subset", ""))
+            for s in spans
+        ).lower()
         observed_metric_names = " ".join(str(m.get("payload", {}).get("name", "")) for m in metrics).lower()
         observed_logs = " ".join(str(l.get("payload", {}).get("message", "")) for l in logs).lower()
 
         failure_mode = "UPSTREAM_ERROR"
         if "overflow" in observed_metric_names or "UO" in observed_flags:
             failure_mode = "UO"
-        elif "ratelimit" in observed_metric_names or "RL" in observed_flags or "rate" in observed_logs:
+        elif "ratelimit" in observed_metric_names or "RL" in observed_flags or "local_rate_limited" in observed_logs or "429" in observed_logs:
             failure_mode = "RL"
-        elif "retry" in observed_logs or "retry" in observed_metric_names:
+        elif "retry" in observed_logs or "retry" in observed_metric_names or "URX" in observed_flags:
             failure_mode = "RETRY_AMPLIFICATION"
+        elif "canary" in observed_subsets or "canary" in observed_logs:
+            failure_mode = "CANARY_REGRESSION"
 
         affected_svcs = {str(m.get("service", "")) for m in metrics} | {str(s.get("service", "")) for s in spans}
         ranked: list[tuple[int, dict[str, Any], str]] = []
@@ -297,7 +303,7 @@ class GeminiReasoningAdapter:
             return self._client
         if not self.api_key:
             return None
-        return genai.Client(api_key=self.api_key)
+        return genai.Client(api_key=self.api_key, http_options=types.HttpOptions(timeout=20000))
 
     def attribute_cause(self, context: dict[str, Any]) -> dict[str, Any]:
         client = self._get_client()
@@ -328,7 +334,7 @@ class GeminiReasoningAdapter:
         autonomy_level: AutonomyLevel,
         kill_switch_engaged: bool,
         budget: AgentBudget | None = None,
-        wall_time_seconds: float = 300.0,
+        wall_time_seconds: float = 60.0,
         max_tokens: int = 60000,
     ) -> dict[str, Any]:
         b = budget or AgentBudget()
@@ -491,7 +497,9 @@ class GeminiReasoningAdapter:
                     continue
 
                 raw_text = (getattr(resp, "text", "") or "").strip()
-                out_v, parsed = validate_model_output(raw_text, dispatcher.seen_evidence_ids)
+                out_v, parsed = validate_model_output(
+                    raw_text, dispatcher.seen_evidence_ids | dispatcher.seen_rag_chunks
+                )
                 if out_v.passed and parsed is not None:
                     pol_v = enforce_policy_guardrail(parsed, active_autonomy)
                     if pol_v.passed:

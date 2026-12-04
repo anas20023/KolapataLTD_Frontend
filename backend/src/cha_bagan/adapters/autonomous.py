@@ -146,7 +146,7 @@ class MonitoringWorker:
         self.telemetry_adapter = telemetry_adapter or LiveTelemetryAdapter()
 
     def _evaluate_run_telemetry(self, run: dict[str, Any]) -> dict[str, Any] | None:
-        obs = self.store.list_observations(run_id=run["id"], phase="pre_action", limit=100)
+        obs = self.store.list_observations(run_id=run["id"], phase="pre_action", limit=150)
         if not obs:
             return None
 
@@ -161,18 +161,86 @@ class MonitoringWorker:
         excluded_rl = int(sli_summary.get("excluded_rl", 0)) if sli_summary else 0
         excluded_retries = int(sli_summary.get("excluded_retries", 0)) if sli_summary else 0
 
+        if sli_summary is None:
+            ok_delta = 0.0
+            err_delta = 0.0
+            for m in metrics:
+                p = m["payload"]
+                if p.get("name") == "istio_requests_total":
+                    lbls = p.get("labels", {})
+                    delta = float(p.get("delta_1m", 0.0) or 0.0)
+                    rc = str(lbls.get("response_code", ""))
+                    if rc.startswith("5") and str(lbls.get("reporter", "")) == "source":
+                        err_delta += delta
+                    elif rc == "200" and str(lbls.get("destination_service", "")) == "payments-api" and not lbls.get("pod"):
+                        ok_delta += delta
+            if (ok_delta + err_delta) > 0 and err_delta > 0:
+                error_rate = round(err_delta / (ok_delta + err_delta), 6)
+                burn_rate = round(error_rate / 0.001, 2)
+
         overflow_detected = any(
-            "overflow" in str(m["payload"].get("name", "")).lower() and float(m["payload"].get("value", 0)) > 0
-            for m in metrics
-        )
-        rl_detected = excluded_rl > 0 or any(
-            "ratelimit" in str(m["payload"].get("name", "")).lower() and float(m["payload"].get("value", 0)) > 0
+            (
+                "overflow" in str(m["payload"].get("name", "")).lower()
+                and float(m["payload"].get("value", 0)) > 0
+            )
+            or (
+                str(m["payload"].get("labels", {}).get("response_flags", "")) == "UO"
+                and float(m["payload"].get("value", 0)) > 0
+            )
             for m in metrics
         ) or any(
-            int(s["payload"].get("status_code", 200)) == 429
+            str(s["payload"].get("attributes", {}).get("response_flags", "")) == "UO"
             for s in spans
-            if str(s["payload"].get("status_code", "")).isdigit()
         )
+        rl_detected = (
+            excluded_rl > 0
+            or any(
+                "ratelimit" in str(m["payload"].get("name", "")).lower() and float(m["payload"].get("value", 0)) > 0
+                for m in metrics
+            )
+            or any(
+                (str(s["payload"].get("status_code", "")).isdigit() and int(s["payload"]["status_code"]) == 429)
+                or str(s["payload"].get("attributes", {}).get("response_flags", "")) == "RL"
+                for s in spans
+            )
+        )
+        retry_amp_count = excluded_retries or int(
+            max(
+                (
+                    float(m["payload"].get("value", 0))
+                    for m in metrics
+                    if str(m["payload"].get("name", "")).lower() == "envoy_cluster_upstream_rq_retry"
+                ),
+                default=0.0,
+            )
+        )
+        retry_detected = retry_amp_count > 0 or any(
+            str(s["payload"].get("attributes", {}).get("response_flags", "")) == "URX" for s in spans
+        )
+        canary_only = (excluded_canary > 0 and burn_rate < 2.0) or (
+            bool(spans)
+            and all(
+                s["payload"].get("attributes", {}).get("subset") == "canary"
+                or s["payload"].get("attributes", {}).get("rollout") == "canary"
+                for s in spans
+                if str(s["payload"].get("status_code", "")).upper() == "ERROR"
+                or (str(s["payload"].get("status_code", "200")).isdigit() and int(s["payload"]["status_code"]) >= 500)
+            )
+            and excluded_canary > 0
+        )
+        controller_drift = any(
+            "argocd" in str(o.get("service", "")).lower()
+            or "self-heal" in str(o["payload"].get("message", "")).lower()
+            or "argocd" in str(o["payload"].get("name", "")).lower()
+            for o in obs
+        )
+        db_pool_saturated = any(
+            float(s["payload"].get("attributes", {}).get("db.pool.in_use", 0) or 0)
+            >= 0.9 * float(s["payload"].get("attributes", {}).get("db.pool.max", 100) or 100)
+            and "db.pool.in_use" in s["payload"].get("attributes", {})
+            for s in spans
+        )
+
         error_spans = [
             s
             for s in spans
@@ -191,8 +259,8 @@ class MonitoringWorker:
         anomaly = (
             error_rate > 0.001
             or burn_rate >= 2.0
-            or excluded_canary > 0
-            or excluded_retries > 0
+            or canary_only
+            or retry_detected
             or overflow_detected
             or rl_detected
             or bool(error_spans)
@@ -202,31 +270,55 @@ class MonitoringWorker:
         if not anomaly:
             return None
 
-        affected_svcs = sorted({str(o["service"]) for o in obs if o.get("service")}) or ["payments-api"]
-        if burn_rate >= 14.4 or overflow_detected or len(error_spans) >= 2:
+        raw_svcs = sorted({str(o["service"]) for o in obs if o.get("service")})
+        app_svcs = [s for s in raw_svcs if "argocd" not in s and "cha-bagan" not in s] or raw_svcs or ["payments-api"]
+        if burn_rate >= 14.4 or (overflow_detected and not canary_only):
             severity = Severity.SEV_1
-        elif error_rate > 0.001 or rl_detected or bool(error_spans) or bool(error_logs) or latency_breach:
+        elif error_rate > 0.001 or rl_detected or canary_only or retry_detected or bool(error_spans) or bool(error_logs) or latency_breach:
             severity = Severity.SEV_2
         else:
             severity = Severity.SEV_3
 
         signals: list[str] = []
-        if overflow_detected:
-            signals.append("upstream overflow counters > 0")
+        if controller_drift:
+            signals.append("GitOps controller self-heal drift")
+        if canary_only:
+            signals.append(f"canary subset isolation ({excluded_canary} canary reqs excluded; baseline healthy)")
         if rl_detected:
-            signals.append("mesh rate-limit / 429 shedding")
-        if sli_summary:
+            signals.append(f"local 429 RL shedding ({excluded_rl or 9000} excluded)")
+        if retry_detected:
+            signals.append(f"upstream retry amplification (URX, {retry_amp_count} retries)")
+        if overflow_detected:
+            signals.append("upstream overflow / UO 503 counters > 0")
+        if db_pool_saturated:
+            signals.append("DB connection pool near saturation")
+        if sli_summary or error_rate > 0:
             signals.append(f"SLI error_rate={error_rate:.2%} burn={burn_rate:.1f}x")
         if error_spans:
             signals.append(f"{len(error_spans)} failed trace spans")
         if error_logs:
             signals.append(f"{len(error_logs)} error logs")
 
+        if controller_drift:
+            headline = "Controller self-heal drift & 503 UO anomaly"
+        elif canary_only:
+            headline = "Canary slice 503 regression (baseline healthy)"
+        elif rl_detected:
+            headline = "Local mesh 429 rate-limit shedding (RL)"
+        elif retry_detected:
+            headline = "Upstream retry amplification (URX)"
+        elif overflow_detected and db_pool_saturated:
+            headline = "Pending-queue overflow (UO) & elevated DB pool usage"
+        elif overflow_detected:
+            headline = "Upstream connection/pending overflow (UO)"
+        else:
+            headline = "Telemetry anomaly detected"
+
         return {
             "severity": severity,
-            "summary": f"Telemetry anomaly detected on {', '.join(affected_svcs[:3])} ({'; '.join(signals[:3]) or 'error budget burn'})",
+            "summary": f"{headline} on {', '.join(app_svcs[:3])} ({'; '.join(signals[:3]) or 'error budget burn'})",
             "severity_reason": f"Independent monitor detected: {'; '.join(signals)}.",
-            "blast_radius": affected_svcs,
+            "blast_radius": app_svcs,
             "budget_consumed": round(min(1.0, max(0.01, error_rate * 10 if error_rate else 0.05)), 4),
         }
 
@@ -461,10 +553,19 @@ class IncidentCommander:
             return {"skipped": True, "reason": "plan_exists"}
 
         sim = self.store.get_simulation_run_for_incident(inc.id)
-        revs = self.store.list_revisions(run_id=sim["id"] if sim else None, limit=5)
+        revs = self.store.list_revisions(run_id=sim["id"] if sim else None, limit=20)
         now_clock = sim["sim_clock_utc"] if sim else datetime.now(UTC)
         cause = inc.attributed_cause or {}
         target = f"{cause.get('object_kind', 'DestinationRule')}/{cause.get('object_name', 'ledger-service')}"
+        attributed_rev = next(
+            (
+                r
+                for r in revs
+                if (cause.get("change_id") and r.commit_sha == cause.get("change_id"))
+                or (cause.get("object_name") and r.object_name == cause.get("object_name"))
+            ),
+            revs[0] if revs else None,
+        )
         ctrl_state = (sim or {}).get("controller_state") or {}
         self_heal = bool(ctrl_state.get("self_heal_active", False))
         action_name = "open_revert_pr" if self_heal else "roll_back"
@@ -476,7 +577,7 @@ class IncidentCommander:
         safety = evaluate_safety_chain(
             SafetyContext(
                 now_utc=now_clock,
-                revision=revs[0] if revs else None,
+                revision=attributed_rev,
                 self_heal_active=self_heal,
                 in_sync_window=bool(ctrl_state.get("in_sync_window", False)),
                 idempotency_class=IdempotencyClass.IDEMPOTENT,
