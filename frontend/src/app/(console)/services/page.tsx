@@ -1,11 +1,5 @@
-import { ConsoleRoutePlaceholder } from "@/components/shell/route-placeholder";
+import { ServicesSloView } from "@/features/console/operations-views";
 
 export default function ServicesPage() {
-  return (
-    <ConsoleRoutePlaceholder
-      title="Services & SLO"
-      phase="Phase 03 (03-overview-incidents)"
-      description="Service SLI tables, error budget burn, and exclusion reporting will be implemented in Phase 03."
-    />
-  );
+  return <ServicesSloView />;
 }

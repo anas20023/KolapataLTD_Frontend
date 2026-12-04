@@ -1,11 +1,5 @@
-import { ConsoleRoutePlaceholder } from "@/components/shell/route-placeholder";
+import { IncidentsView } from "@/features/console/incidents-view";
 
 export default function IncidentsPage() {
-  return (
-    <ConsoleRoutePlaceholder
-      title="Incidents"
-      phase="Phase 03 (03-overview-incidents)"
-      description="Incident queue, severity filters, and detail drilldown will be implemented in Phase 03."
-    />
-  );
+  return <IncidentsView />;
 }

@@ -5,7 +5,7 @@ All phases initially NOT STARTED.
 | Phase | Status | Tests / evidence | Blocker |
 |---|---|---|---|
 | 01-bootstrap-design | PASS | `npx tsc --noEmit` (0), `npm run lint` (0), `npm run build` (0, 15/15 routes) | — |
-| 02-api-state | NOT STARTED | — | — |
+| 02-api-state | IN PROGRESS | `npx tsc --noEmit` (0), `npm run lint` (0), `npm run build` (0, 19/19 routes) | Live OpenAPI freeze + Vitest error/disconnect unit tests pending |
 | 03-overview-incidents | NOT STARTED | — | — |
 | 04-topology-evidence | NOT STARTED | — | — |
 | 05-approvals-actions | NOT STARTED | — | — |
@@ -51,7 +51,6 @@ Append date, changed paths, commands with exit codes, actual results and next ph
   - `npx tsc --noEmit` → exit 0
   - `npm run lint` → exit 0
   - `npm run build` → exit 0 (17/17 routes built; `/login`, `/register` static; `/api/auth/[...all]` dynamic; console routes partial-prerendered with `AuthGuard`)
-- **Note**: Live PostgreSQL `prisma db push` / runtime sign-up & login verification requires a running PostgreSQL instance and `DATABASE_URL` + `BETTER_AUTH_SECRET` in `.env`.
 
 ### 2026-12-04 — Fix Prisma `P1017` ConnectionClosed, Schema Push, `devrules.md` & `changelog.md`
 - **Changed / added paths**:
@@ -65,7 +64,6 @@ Append date, changed paths, commands with exit codes, actual results and next ph
   - `npx tsc --noEmit` → exit 0
   - `npm run lint` → exit 0
   - `npm run build` → exit 0 (17/17 routes built)
-- **Next phase**: `02-api-state` (remember to update `PROGRESS.md` and `changelog.md` after every modification)
 
 ### 2026-12-04 — Login & Registration UI Consistency Fix
 - **Changed / added paths**:
@@ -78,7 +76,6 @@ Append date, changed paths, commands with exit codes, actual results and next ph
   - `npx tsc --noEmit` → exit 0
   - `npm run lint` → exit 0
   - `npm run build` → exit 0 (17/17 routes built)
-- **Next phase**: `02-api-state`
 
 ### 2026-12-04 — Theme-Matched Favicon & SVG App Icon
 - **Changed / added paths**:
@@ -89,4 +86,20 @@ Append date, changed paths, commands with exit codes, actual results and next ph
   - `npx tsc --noEmit` → exit 0
   - `npm run lint` → exit 0
   - `npm run build` → exit 0 (18/18 routes built, including `/icon.svg`)
-- **Next phase**: `02-api-state`
+
+### 2026-12-04 — Structured API Client, Swappable Mock Adapter & Console Views
+- **Changed / added paths**:
+  - `frontend/src/types/api.ts`, `frontend/src/lib/{api,events,query-keys,mock-data,mock-adapter}.ts`
+  - `frontend/src/features/shared/data-source-banner.tsx`
+  - `frontend/src/features/console/{queries,overview-view,incidents-view,incident-detail-view,operations-views,governance-views}.tsx`
+  - `frontend/src/components/shell/{top-bar,sidebar}.tsx` (removed `route-placeholder.tsx`)
+  - `frontend/src/app/(console)/{page,incidents/page,incidents/[id]/page,services/page,topology/page,evidence/page,changes/page,approvals/page,agent/page,audit/page,scenarios/page,platform/page}.tsx`
+  - `frontend/.env` (`NEXT_PUBLIC_MOCK_MODE=true`), `frontend/changelog.md`
+- **Commands & results**:
+  - `npx next typegen` → exit 0
+  - `npx tsc --noEmit` → exit 0
+  - `npm run lint` → exit 0
+  - `npm run build` → exit 0 (19/19 routes built)
+- **Known gaps**:
+  - Types in `src/types/api.ts` are provisional until backend exports `shared/openapi.json`; Vitest unit tests for 409/503/SSE reconnect and interactive backend integration are not yet run.
+- **Next phase**: Complete `02-api-state` OpenAPI freeze & unit tests, then refine `03-overview-incidents` through `07-integration-tests`.

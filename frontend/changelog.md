@@ -2,6 +2,21 @@
 
 All notable modifications to `frontend/` are recorded here in reverse chronological order.
 
+## [2026-12-04] — Structured API Client, Swappable Mock Adapter & Console Views
+- **Added**:
+  - `frontend/src/types/api.ts` — Provisional DTO contracts aligned with `shared/API_CONTRACT.md` and `pset_final-main/docs/API.md`.
+  - `frontend/src/lib/query-keys.ts`, `frontend/src/lib/api.ts` (`ApiError`, timeouts, `AbortSignal`, UUID idempotency key helpers, `NEXT_PUBLIC_MOCK_MODE` swappable transport), and `frontend/src/lib/events.ts` (`GET /events` SSE with `Last-Event-ID`, gap callback, and tab-aware polling fallback).
+  - `frontend/src/lib/mock-data.ts` & `frontend/src/lib/mock-adapter.ts` — Development fixture dataset aligned with Kolapata Pay (8 modeled services, Scenarios A–D/F/G/I/Q/R, revisions across all 4 change sources, approvals with 409 conflict behavior, observations, agent runs, audit events, platform status) active only when `NEXT_PUBLIC_MOCK_MODE=true`.
+  - `frontend/src/features/console/{queries.ts,overview-view.tsx,incidents-view.tsx,incident-detail-view.tsx,operations-views.tsx,governance-views.tsx}` and `frontend/src/features/shared/data-source-banner.tsx`.
+  - `frontend/src/app/(console)/incidents/[id]/page.tsx` (wrapped in `<Suspense>` for `cacheComponents: true`).
+- **Changed / removed**:
+  - Updated all `(console)` route pages (`/`, `/incidents`, `/services`, `/topology`, `/evidence`, `/changes`, `/approvals`, `/agent`, `/audit`, `/scenarios`, `/platform`) to render structured feature views via TanStack Query hooks.
+  - Wired `frontend/src/components/shell/top-bar.tsx` to `usePlatformStatusQuery`, `useKillSwitchMutation`, and `subscribeConsoleEvents`; wrapped `SidebarNavList` in `<Suspense>` inside `frontend/src/components/shell/sidebar.tsx` for dynamic route prerendering.
+  - Enabled `NEXT_PUBLIC_MOCK_MODE=true` in local `frontend/.env` for development preview (`.env.example` remains `false`).
+  - Removed obsolete `frontend/src/components/shell/route-placeholder.tsx`.
+- **Verification**:
+  - `npx next typegen` (exit 0), `npx tsc --noEmit` (exit 0), `npm run lint` (exit 0), `npm run build` (exit 0, 19/19 routes).
+
 ## [2026-12-04] — Theme-Matched Favicon & SVG App Icon
 - **Changed / added**:
   - `frontend/src/app/icon.svg` (new) — Vector telemetry pulse icon using the `blue-black-cornflower` palette (`#0A0D14` fill, `#20293D` border, `#5AB9FC` pulse stroke).

@@ -3,15 +3,18 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
   Bot,
   LogOut,
   Menu,
+  Power,
   PowerOff,
   ShieldCheck,
   User,
 } from "lucide-react";
+import { ThemeToggle } from "@/components/shell/theme-toggle";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -28,9 +31,15 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { ThemeToggle } from "@/components/shell/theme-toggle";
+import {
+  useKillSwitchMutation,
+  usePlatformStatusQuery,
+} from "@/features/console/queries";
+import { isMockModeEnabled } from "@/lib/api";
 import { authClient, useSession } from "@/lib/auth-client";
+import { subscribeConsoleEvents, type StreamConnectionState } from "@/lib/events";
 import { formatBstTime } from "@/lib/format";
+import { queryKeys } from "@/lib/query-keys";
 import { useUiStore } from "@/stores/ui";
 
 function BstClock() {
@@ -55,10 +64,32 @@ function BstClock() {
 
 export function TopBar() {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const { data: session } = useSession();
   const setMobileNavOpen = useUiStore((s) => s.setMobileNavOpen);
+  const { data: platform, isError: platformError } = usePlatformStatusQuery();
+  const killSwitchMutation = useKillSwitchMutation();
+  const [streamState, setStreamState] = useState<StreamConnectionState>(
+    isMockModeEnabled() ? "mock" : "offline"
+  );
 
-  const isMockMode = process.env.NEXT_PUBLIC_MOCK_MODE === "true";
+  useEffect(() => {
+    return subscribeConsoleEvents({
+      onStateChange: setStreamState,
+      onEvent: () => {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.platformStatus });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.incidents() });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.alerts });
+      },
+      onGap: () => {
+        void queryClient.invalidateQueries();
+      },
+    });
+  }, [queryClient]);
+
+  const isMock = isMockModeEnabled();
+  const killSwitchEngaged = platform?.kill_switch_engaged ?? false;
+  const autonomyLabel = platform?.autonomy ?? "L2";
 
   async function handleSignOut() {
     await authClient.signOut();
@@ -83,24 +114,38 @@ export function TopBar() {
         <Badge variant="outline" className="gap-1.5 font-mono text-[11px]">
           <span
             aria-hidden="true"
-            className="size-1.5 rounded-full bg-status-info"
+            className={`size-1.5 rounded-full ${
+              isMock ? "bg-status-info" : "bg-status-verified"
+            }`}
           />
-          {isMockMode ? "MODE: MOCK" : "MODE: LOCAL"}
+          {isMock ? "MODE: MOCK" : "MODE: LIVE"}
         </Badge>
 
         <div className="hidden items-center gap-2 md:flex">
-          <Badge variant="secondary" className="gap-1.5 text-[11px] font-normal">
+          <Badge variant="secondary" className="gap-1.5 font-mono text-[11px] font-normal">
             <Bot className="size-3" aria-hidden="true" />
-            <span>Autonomy: Supervised</span>
+            <span>Autonomy: {autonomyLabel}</span>
           </Badge>
 
-          <Badge
+          <Button
+            type="button"
             variant="outline"
-            className="gap-1.5 border-status-verified/40 text-[11px] font-normal text-foreground"
+            size="xs"
+            disabled={killSwitchMutation.isPending || platformError}
+            onClick={() => killSwitchMutation.mutate(!killSwitchEngaged)}
+            className={`gap-1.5 font-mono text-[11px] ${
+              killSwitchEngaged
+                ? "border-status-critical/60 bg-status-critical/10 text-status-critical"
+                : "border-status-verified/40 text-foreground"
+            }`}
           >
-            <PowerOff className="size-3 text-status-verified" aria-hidden="true" />
-            <span>Kill Switch: Ready</span>
-          </Badge>
+            {killSwitchEngaged ? (
+              <Power className="size-3" aria-hidden="true" />
+            ) : (
+              <PowerOff className="size-3 text-status-verified" aria-hidden="true" />
+            )}
+            <span>{killSwitchEngaged ? "Kill Switch: ENGAGED" : "Kill Switch: Ready"}</span>
+          </Button>
         </div>
       </div>
 
@@ -109,13 +154,33 @@ export function TopBar() {
           <TooltipTrigger
             render={
               <div className="hidden items-center gap-1.5 rounded-md border border-border px-2 py-1 text-[11px] text-muted-foreground sm:flex">
-                <Activity className="size-3 text-status-review" aria-hidden="true" />
-                <span>API: Unbound</span>
+                <Activity
+                  className={`size-3 ${
+                    streamState === "connected"
+                      ? "text-status-verified"
+                      : streamState === "mock"
+                        ? "text-status-info"
+                        : "text-status-review"
+                  }`}
+                  aria-hidden="true"
+                />
+                <span>
+                  API:{" "}
+                  {platformError
+                    ? "Unavailable"
+                    : streamState === "mock"
+                      ? "Mock Adapter"
+                      : streamState === "connected"
+                        ? "SSE Live"
+                        : "Reconnecting"}
+                </span>
               </div>
             }
           />
           <TooltipContent>
-            Backend API client will bind in Phase 02
+            {isMock
+              ? "Development mock adapter active (NEXT_PUBLIC_MOCK_MODE=true)"
+              : "Connected to backend /api/v1 & SSE /events"}
           </TooltipContent>
         </Tooltip>
 

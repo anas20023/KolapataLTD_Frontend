@@ -1,0 +1,470 @@
+"use client";
+
+import { useState } from "react";
+import Link from "next/link";
+import { AlertTriangle, Check, ShieldAlert, X } from "lucide-react";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { EmptyState, ErrorState, LoadingState } from "@/components/ui/state-blocks";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import {
+  useAgentRunsQuery,
+  useApprovalDecisionMutation,
+  useApprovalsQuery,
+  useHistoryQuery,
+  usePlatformStatusQuery,
+  useScenariosQuery,
+} from "@/features/console/queries";
+import { DataSourceBanner } from "@/features/shared/data-source-banner";
+import { ApiError } from "@/lib/api";
+import { formatBstDateTime } from "@/lib/format";
+
+export function ApprovalsView() {
+  const approvalsQuery = useApprovalsQuery();
+  const decisionMutation = useApprovalDecisionMutation();
+  const [rationales, setRationales] = useState<Record<string, string>>({});
+  const [conflictBanner, setConflictBanner] = useState<string | null>(null);
+
+  if (approvalsQuery.isLoading) {
+    return <LoadingState label="Loading approval queue..." rows={4} />;
+  }
+
+  const items = approvalsQuery.data?.items ?? [];
+
+  async function submitDecision(
+    incidentId: string,
+    approvalId: string,
+    decision: "approved" | "rejected"
+  ) {
+    setConflictBanner(null);
+    try {
+      await decisionMutation.mutateAsync({
+        incidentId,
+        approvalId,
+        decision,
+        rationale: rationales[approvalId] || `Operator ${decision} in console`,
+      });
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setConflictBanner(`${err.status} ${err.code}: ${err.message} ${err.detail}`);
+      } else {
+        setConflictBanner("Unexpected approval error.");
+      }
+    }
+  }
+
+  return (
+    <div className="space-y-5">
+      <div>
+        <h1 className="text-lg font-semibold tracking-tight">Approvals &amp; Guardrails</h1>
+        <p className="text-xs text-muted-foreground">
+          Human authorization queue with action digests and explicit conflict enforcement
+        </p>
+      </div>
+
+      <DataSourceBanner error={approvalsQuery.error} hasStaleData={items.length > 0} />
+
+      {conflictBanner ? (
+        <Alert variant="destructive">
+          <AlertTriangle className="size-4" aria-hidden="true" />
+          <AlertTitle className="text-xs font-semibold">Action Conflict / Refusal</AlertTitle>
+          <AlertDescription className="text-xs">{conflictBanner}</AlertDescription>
+        </Alert>
+      ) : null}
+
+      {approvalsQuery.error && items.length === 0 ? (
+        <ErrorState
+          title="Unable to load approvals"
+          message={
+            approvalsQuery.error instanceof Error
+              ? approvalsQuery.error.message
+              : "Backend unavailable"
+          }
+          onRetry={() => void approvalsQuery.refetch()}
+        />
+      ) : items.length === 0 ? (
+        <EmptyState
+          title="No pending approvals"
+          description="No remediation plans currently require human sign-off."
+        />
+      ) : (
+        <div className="space-y-3">
+          {items.map((apr) => (
+            <Card key={apr.id}>
+              <CardHeader className="pb-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <CardTitle className="font-mono text-sm">
+                      {apr.id} · {apr.action_type}
+                    </CardTitle>
+                    <Link
+                      href={`/incidents/${apr.incident_id}`}
+                      className="font-mono text-xs text-primary hover:underline"
+                    >
+                      {apr.incident_id}
+                    </Link>
+                    <Badge variant="outline" className="font-mono text-[10px]">
+                      {apr.status.toUpperCase()}
+                    </Badge>
+                    <Badge variant="secondary" className="font-mono text-[10px]">
+                      Role: {apr.required_role}
+                    </Badge>
+                  </div>
+                  <span className="font-mono text-xs text-muted-foreground tabular-nums">
+                    {formatBstDateTime(apr.requested_at)}
+                  </span>
+                </div>
+                <CardDescription className="font-mono text-[11px]">
+                  Target: {apr.target} · Digest: {apr.action_digest} · Plan v{apr.plan_version}
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-3 text-xs">
+                {apr.block_reason ? (
+                  <div className="flex items-start gap-2 rounded-md border border-status-review/40 bg-status-review/5 p-2.5 text-foreground">
+                    <ShieldAlert className="mt-0.5 size-3.5 shrink-0 text-status-review" aria-hidden="true" />
+                    <span>{apr.block_reason}</span>
+                  </div>
+                ) : null}
+
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                  <Input
+                    value={rationales[apr.id] ?? ""}
+                    onChange={(e) =>
+                      setRationales((prev) => ({ ...prev, [apr.id]: e.target.value }))
+                    }
+                    placeholder="Enter operator rationale..."
+                    className="h-8 text-xs"
+                    aria-label={`Rationale for ${apr.id}`}
+                  />
+                  <div className="flex shrink-0 items-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={
+                        decisionMutation.isPending ||
+                        apr.status === "approved" ||
+                        apr.status === "blocked"
+                      }
+                      onClick={() => void submitDecision(apr.incident_id, apr.id, "approved")}
+                    >
+                      <Check className="size-3.5" aria-hidden="true" />
+                      Approve
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={decisionMutation.isPending || apr.status === "rejected"}
+                      onClick={() => void submitDecision(apr.incident_id, apr.id, "rejected")}
+                    >
+                      <X className="size-3.5" aria-hidden="true" />
+                      Reject
+                    </Button>
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function AgentRunsView() {
+  const runsQuery = useAgentRunsQuery();
+
+  if (runsQuery.isLoading) {
+    return <LoadingState label="Loading agent runs..." rows={3} />;
+  }
+
+  const items = runsQuery.data?.items ?? [];
+
+  return (
+    <div className="space-y-5">
+      <div>
+        <h1 className="text-lg font-semibold tracking-tight">Agent Runs &amp; Budgets</h1>
+        <p className="text-xs text-muted-foreground">
+          Bounded reasoning runs, step/tool/token budgets, and adapter fallback status
+        </p>
+      </div>
+
+      <DataSourceBanner error={runsQuery.error} hasStaleData={items.length > 0} />
+
+      {runsQuery.error && items.length === 0 ? (
+        <ErrorState
+          title="Unable to load agent runs"
+          message={runsQuery.error instanceof Error ? runsQuery.error.message : "Backend unavailable"}
+          onRetry={() => void runsQuery.refetch()}
+        />
+      ) : (
+        <div className="grid gap-4 md:grid-cols-2">
+          {items.map((run) => (
+            <Card key={run.id}>
+              <CardHeader className="pb-2">
+                <div className="flex items-center justify-between">
+                  <CardTitle className="font-mono text-sm">
+                    {run.id} · {run.incident_id}
+                  </CardTitle>
+                  <Badge variant="outline" className="font-mono text-[10px]">
+                    {run.adapter} · {run.status}
+                  </Badge>
+                </div>
+                <CardDescription className="font-mono text-[11px]">
+                  Started {formatBstDateTime(run.started_at)}
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-2 text-xs">
+                <div className="flex justify-between font-mono tabular-nums">
+                  <span className="text-muted-foreground">Steps</span>
+                  <span>
+                    {run.steps_used}/{run.max_steps}
+                  </span>
+                </div>
+                <div className="flex justify-between font-mono tabular-nums">
+                  <span className="text-muted-foreground">Tool calls</span>
+                  <span>
+                    {run.tool_calls_used}/{run.max_tool_calls}
+                  </span>
+                </div>
+                <div className="flex justify-between font-mono tabular-nums">
+                  <span className="text-muted-foreground">Tokens</span>
+                  <span>
+                    {run.tokens_used.toLocaleString()}/{run.max_tokens.toLocaleString()}
+                  </span>
+                </div>
+                {run.termination_reason ? (
+                  <p className="border-t border-border pt-2 text-muted-foreground">
+                    {run.termination_reason}
+                  </p>
+                ) : null}
+              </CardContent>
+            </Card>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function AuditView() {
+  const historyQuery = useHistoryQuery("all");
+
+  if (historyQuery.isLoading) {
+    return <LoadingState label="Loading audit trail..." rows={4} />;
+  }
+
+  const items = historyQuery.data?.items ?? [];
+
+  return (
+    <div className="space-y-5">
+      <div>
+        <h1 className="text-lg font-semibold tracking-tight">Audit Trail</h1>
+        <p className="text-xs text-muted-foreground">
+          Append-only attribution, refusal, approval, and execution history
+        </p>
+      </div>
+
+      <DataSourceBanner error={historyQuery.error} hasStaleData={items.length > 0} />
+
+      {historyQuery.error && items.length === 0 ? (
+        <ErrorState
+          title="Unable to load audit trail"
+          message={
+            historyQuery.error instanceof Error
+              ? historyQuery.error.message
+              : "Backend unavailable"
+          }
+          onRetry={() => void historyQuery.refetch()}
+        />
+      ) : (
+        <Card>
+          <CardContent className="pt-4">
+            <div className="overflow-x-auto">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Event</TableHead>
+                    <TableHead>Entity</TableHead>
+                    <TableHead>Actor</TableHead>
+                    <TableHead>Summary</TableHead>
+                    <TableHead>Timestamp (BST)</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {items.map((evt) => (
+                    <TableRow key={evt.id}>
+                      <TableCell className="font-mono text-xs">{evt.event_type}</TableCell>
+                      <TableCell className="font-mono text-xs">{evt.entity_id}</TableCell>
+                      <TableCell className="font-mono text-xs">{evt.actor}</TableCell>
+                      <TableCell className="max-w-md text-xs">{evt.summary}</TableCell>
+                      <TableCell className="font-mono text-xs tabular-nums">
+                        {formatBstDateTime(evt.timestamp)}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+    </div>
+  );
+}
+
+export function ScenariosView() {
+  const scenariosQuery = useScenariosQuery();
+
+  if (scenariosQuery.isLoading) {
+    return <LoadingState label="Loading scenarios..." rows={4} />;
+  }
+
+  const items = scenariosQuery.data?.items ?? [];
+
+  return (
+    <div className="space-y-5">
+      <div>
+        <h1 className="text-lg font-semibold tracking-tight">Scenario Catalog (A–R)</h1>
+        <p className="text-xs text-muted-foreground">
+          Reference challenge scenarios from Part I (corrected) and Part II
+        </p>
+      </div>
+
+      <DataSourceBanner error={scenariosQuery.error} hasStaleData={items.length > 0} />
+
+      {scenariosQuery.error && items.length === 0 ? (
+        <ErrorState
+          title="Unable to load scenarios"
+          message={
+            scenariosQuery.error instanceof Error
+              ? scenariosQuery.error.message
+              : "Backend unavailable"
+          }
+          onRetry={() => void scenariosQuery.refetch()}
+        />
+      ) : (
+        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+          {items.map((sc) => (
+            <Card key={sc.id}>
+              <CardHeader className="pb-2">
+                <div className="flex items-center justify-between">
+                  <CardTitle className="font-mono text-sm">
+                    Scenario {sc.id}: {sc.title}
+                  </CardTitle>
+                  <Badge variant="outline" className="font-mono text-[10px]">
+                    {sc.track}
+                  </Badge>
+                </div>
+              </CardHeader>
+              <CardContent className="space-y-1.5 text-xs">
+                <p className="text-muted-foreground">{sc.summary}</p>
+                <p className="font-mono text-[11px] text-foreground">
+                  Signal: {sc.expected_signal}
+                </p>
+              </CardContent>
+            </Card>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function PlatformView() {
+  const platformQuery = usePlatformStatusQuery();
+
+  if (platformQuery.isLoading) {
+    return <LoadingState label="Loading platform health..." rows={3} />;
+  }
+
+  if (platformQuery.error && !platformQuery.data) {
+    return (
+      <ErrorState
+        title="Unable to load platform status"
+        message={
+          platformQuery.error instanceof Error
+            ? platformQuery.error.message
+            : "Backend unavailable"
+        }
+        onRetry={() => void platformQuery.refetch()}
+      />
+    );
+  }
+
+  const p = platformQuery.data;
+  if (!p) return null;
+
+  return (
+    <div className="space-y-5">
+      <div>
+        <h1 className="text-lg font-semibold tracking-tight">Platform Health</h1>
+        <p className="text-xs text-muted-foreground">
+          Self-observability across API replicas, worker lease, OTel Collector, and AI adapters
+        </p>
+      </div>
+
+      <DataSourceBanner error={platformQuery.error} hasStaleData={Boolean(p)} />
+
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <Card>
+          <CardHeader className="pb-2">
+            <CardDescription className="text-xs">Autonomy / Kill Switch</CardDescription>
+            <CardTitle className="font-mono text-xl">
+              {p.autonomy} / {p.kill_switch_engaged ? "ENGAGED" : "Ready"}
+            </CardTitle>
+          </CardHeader>
+        </Card>
+        <Card>
+          <CardHeader className="pb-2">
+            <CardDescription className="text-xs">Worker Heartbeat / Queue</CardDescription>
+            <CardTitle className="font-mono text-xl tabular-nums">
+              {p.worker_heartbeat_age_s}s / {p.queue_depth}
+            </CardTitle>
+          </CardHeader>
+        </Card>
+        <Card>
+          <CardHeader className="pb-2">
+            <CardDescription className="text-xs">OTel Collector</CardDescription>
+            <CardTitle className="font-mono text-xl">{p.collector_status}</CardTitle>
+          </CardHeader>
+        </Card>
+        <Card>
+          <CardHeader className="pb-2">
+            <CardDescription className="text-xs">Reasoning Adapter</CardDescription>
+            <CardTitle className="font-mono text-xl">{p.llm_adapter_status}</CardTitle>
+          </CardHeader>
+        </Card>
+      </div>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">API Replicas</CardTitle>
+        </CardHeader>
+        <CardContent className="flex flex-wrap gap-3">
+          {p.api_instances.map((inst) => (
+            <Badge key={inst.id} variant="outline" className="font-mono text-xs">
+              {inst.id}: {inst.status}
+            </Badge>
+          ))}
+        </CardContent>
+      </Card>
+    </div>
+  );
+}

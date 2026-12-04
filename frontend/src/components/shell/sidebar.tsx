@@ -1,5 +1,6 @@
 "use client";
 
+import { Suspense } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { cn } from "cn";
@@ -91,7 +92,9 @@ export function DesktopSidebar() {
     <aside className="hidden w-60 shrink-0 border-r border-border bg-card/60 lg:flex lg:flex-col">
       <SidebarBrand />
       <ScrollArea className="flex-1">
-        <SidebarNavList />
+        <Suspense fallback={null}>
+          <SidebarNavList />
+        </Suspense>
       </ScrollArea>
       <div className="border-t border-border px-4 py-2.5 text-[11px] text-muted-foreground">
         Kolapata Pay SRE Console
@@ -112,7 +115,9 @@ export function MobileSidebarSheet() {
         </SheetHeader>
         <SidebarBrand />
         <ScrollArea className="h-[calc(100vh-3rem)]">
-          <SidebarNavList onNavigate={() => setOpen(false)} />
+          <Suspense fallback={null}>
+            <SidebarNavList onNavigate={() => setOpen(false)} />
+          </Suspense>
         </ScrollArea>
       </SheetContent>
     </Sheet>
