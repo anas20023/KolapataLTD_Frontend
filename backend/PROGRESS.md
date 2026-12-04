@@ -16,6 +16,39 @@ All phases initially NOT STARTED.
 ## Session log
 Append date, changed paths, commands with exit codes, actual results and next phase. Do not mark PASS without a real run.
 
+### 2026-12-04 — 900 Demo Incidents Seeded to Hosted PostgreSQL
+- **Changed / added paths**:
+  - `backend/src/cha_bagan/adapters/seed.py` (`DEMO_SCENARIO_TEMPLATES`, `seed_demo_incidents`, CLI `__main__`)
+  - `backend/tests/test_seed_900.py`
+- **Commands & results**:
+  - `ruff check` + `pytest backend\tests -v` → exit 0 (`43 passed in 3.74s`)
+  - `python -m cha_bagan.adapters.seed` → exit 0 (`Seeded 900 new demo incidents. Total incidents in DB: 901`)
+
+### 2026-12-04 — P2 Slice 3: R11 Git Saga, R12 Verification & R14 Learning
+- **Changed / added paths**:
+  - `backend/src/cha_bagan/domain/git_saga.py` (`analyze_gitops_context`, `plan_field_level_revert`, `run_git_remediation_saga`)
+  - `backend/src/cha_bagan/domain/verification.py` (`evaluate_recovery_state`)
+  - `backend/src/cha_bagan/domain/learning.py` (`find_applicable_corrections`, `compute_calibration_metrics`, `generate_post_incident_review`)
+  - `backend/tests/test_r11_r12_r14.py` (verified against `scenario-M.json` and `gitops-{revert-conflict,sync-window,flux-slow}.json`)
+- **Commands & results**:
+  - `ruff check` + `pytest backend\tests -v` → exit 0 (`42 passed in 3.93s`)
+
+### 2026-12-04 — P2 Slice 2: R9 Correlation & R10 4-Source Attribution
+- **Changed / added paths**:
+  - `backend/src/cha_bagan/domain/correlate.py` (`QueryBudget`, `correlate_evidence`)
+  - `backend/src/cha_bagan/domain/change_attribution.py` (`normalize_change_event`, `attribute_by_mechanism`)
+  - `backend/tests/test_r9_r10.py` (tested against `advanced/scenario-{I,K,L,P}.json` and `variants/{http2,authorship-ambiguity}.json`)
+- **Commands & results**:
+  - `ruff check` + `pytest backend\tests -v` → exit 0 (`39 passed in 4.63s`)
+
+### 2026-12-04 — P2 Slice 1: R7 OTel Ingest & R8 72h SLO Evaluator
+- **Changed / added paths**:
+  - `backend/src/cha_bagan/domain/telemetry_ingest.py` (`normalize_semconv_attributes`, `ingest_otlp_payload`)
+  - `backend/src/cha_bagan/domain/slo_72h.py` (`counter_deltas_with_resets`, `evaluate_72h_windows`, `compute_occurrences_vs_timeslices`, `compute_latency_sli`, `export_openslo_dict`)
+  - `backend/tests/test_r7_r8.py` (tested against `advanced/variants/latency-queueing.json` and `advanced/scenario-I.json`)
+- **Commands & results**:
+  - `ruff check` + `pytest backend\tests -v` → exit 0 (`32 passed in 3.60s`)
+
 ### 2026-12-04 — Hosted PostgreSQL Persistence & Alembic Sync
 - **Changed / added paths**:
   - `backend/src/cha_bagan/adapters/db.py` (`load_database_url`, `normalize_database_url`, `pool_pre_ping=True`, `ping()`)

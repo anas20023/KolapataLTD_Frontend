@@ -25,6 +25,7 @@ from cha_bagan.adapters.api_schemas import (
 )
 from cha_bagan.adapters.db import SqlAlchemyAuditStore, load_database_url
 from cha_bagan.adapters.seed import seed_from_fixtures
+from cha_bagan.adapters.startup_checks import check_external_services
 from cha_bagan.domain.lifecycle import (
     ClosureRefusedError,
     InvalidTransitionError,
@@ -223,7 +224,12 @@ def create_app(database_url: str | None = None, seed: bool = True) -> FastAPI:
         seed_from_fixtures(store)
 
     @asynccontextmanager
-    async def lifespan(_app: FastAPI):  # type: ignore[no-untyped-def]
+    async def lifespan(fastapi_app: FastAPI):  # type: ignore[no-untyped-def]
+        checks = check_external_services(store)
+        fastapi_app.state.startup_checks = checks
+        db_check = next((c for c in checks if c.service == "PostgreSQL"), None)
+        if db_check and not db_check.connected:
+            raise RuntimeError(f"PostgreSQL connection failed on startup: {db_check.reason}")
         store.ensure_schema()
         if seed:
             seed_from_fixtures(store)
