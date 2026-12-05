@@ -21,10 +21,6 @@ export function getApiBaseUrl(): string {
   return `${getBackendOrigin()}/api/v1`;
 }
 
-export function isMockModeEnabled(): boolean {
-  return process.env.NEXT_PUBLIC_MOCK_MODE === "true";
-}
-
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
@@ -98,13 +94,6 @@ export interface ApiFetchOptions {
   signal?: AbortSignal;
   timeoutMs?: number;
   headers?: Record<string, string>;
-}
-
-type MockHandler = <T>(path: string, options: ApiFetchOptions) => Promise<T>;
-let registeredMockHandler: MockHandler | null = null;
-
-export function registerMockTransport(handler: MockHandler): void {
-  registeredMockHandler = handler;
 }
 
 function normalizeBackendPath(path: string): string {
@@ -194,15 +183,6 @@ export async function apiFetchEnvelope<T>(
   path: string,
   options: ApiFetchOptions = {}
 ): Promise<{ data: T; meta: BackendApiMeta | null }> {
-  if (isMockModeEnabled()) {
-    if (!registeredMockHandler) {
-      const { handleMockRequest } = await import("@/lib/mock-adapter");
-      registeredMockHandler = handleMockRequest;
-    }
-    const mockResult = await registeredMockHandler<T>(path, options);
-    return { data: mockResult, meta: null };
-  }
-
   const method = options.method ?? "GET";
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const controller = new AbortController();
@@ -279,7 +259,7 @@ export async function apiFetchEnvelope<T>(
     throw new ApiError(503, {
       error: "SERVICE_UNAVAILABLE",
       message: "Backend API is unreachable.",
-      detail: `Failed to reach ${target}. Ensure FastAPI is running or enable NEXT_PUBLIC_MOCK_MODE=true.`,
+      detail: `Failed to reach ${target}. Ensure FastAPI backend is running.`,
     });
   } finally {
     globalThis.clearTimeout(timeoutId);

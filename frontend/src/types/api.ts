@@ -355,7 +355,8 @@ export interface TopologyEdgeDto {
   target: string;
   protocol: string;
   rps: number | null;
-  note?: string;
+  status?: "healthy" | "degraded" | "critical";
+  note?: string | null;
 }
 
 export interface TopologyDto {
@@ -478,6 +479,15 @@ export interface AutonomousStatusDto {
   pending_monitoring_runs?: number;
   active_simulation_runs?: number;
   worker_thread_alive?: boolean;
+  smtp?: {
+    configured: boolean;
+    host: string | null;
+    port: number;
+    from_email: string | null;
+    recipients_count: number;
+    use_tls: boolean;
+    use_ssl: boolean;
+  };
 }
 
 export interface AutonomousTickResponseDto {

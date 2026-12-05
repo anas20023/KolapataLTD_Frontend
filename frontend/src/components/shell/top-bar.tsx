@@ -37,7 +37,6 @@ import {
   usePlatformStatusQuery,
 } from "@/features/console/queries";
 import type { AutonomyLevel } from "@/types/api";
-import { isMockModeEnabled } from "@/lib/api";
 import { authClient, useSession } from "@/lib/auth-client";
 import { subscribeConsoleEvents, type StreamConnectionState } from "@/lib/events";
 import { formatBstTime } from "@/lib/format";
@@ -72,9 +71,7 @@ export function TopBar() {
   const { data: platform, isError: platformError } = usePlatformStatusQuery();
   const killSwitchMutation = useKillSwitchMutation();
   const autonomyMutation = useAutonomyMutation();
-  const [streamState, setStreamState] = useState<StreamConnectionState>(
-    isMockModeEnabled() ? "mock" : "offline"
-  );
+  const [streamState, setStreamState] = useState<StreamConnectionState>("offline");
 
   useEffect(() => {
     return subscribeConsoleEvents({
@@ -92,7 +89,6 @@ export function TopBar() {
     });
   }, [queryClient]);
 
-  const isMock = isMockModeEnabled();
   const killSwitchEngaged = platform?.kill_switch_engaged ?? false;
   const autonomyLabel = platform?.autonomy ?? "L2";
 
@@ -119,11 +115,9 @@ export function TopBar() {
         <Badge variant="outline" className="gap-1.5 font-mono text-[11px]">
           <span
             aria-hidden="true"
-            className={`size-1.5 rounded-full ${
-              isMock ? "bg-status-info" : "bg-status-verified"
-            }`}
+            className="size-1.5 rounded-full bg-status-verified"
           />
-          {isMock ? "MODE: MOCK" : "MODE: LIVE"}
+          MODE: LIVE
         </Badge>
 
         <div className="hidden items-center gap-2 md:flex">
@@ -190,9 +184,7 @@ export function TopBar() {
                   className={`size-3 ${
                     streamState === "connected" || (!platformError && streamState === "polling")
                       ? "text-status-verified"
-                      : streamState === "mock"
-                        ? "text-status-info"
-                        : "text-status-review"
+                      : "text-status-review"
                   }`}
                   aria-hidden="true"
                 />
@@ -200,19 +192,15 @@ export function TopBar() {
                   API:{" "}
                   {platformError
                     ? "Unavailable"
-                    : streamState === "mock"
-                      ? "Mock Adapter"
-                      : streamState === "connected"
-                        ? "SSE Live"
-                        : "Live (Ready)"}
+                    : streamState === "connected"
+                      ? "SSE Live"
+                      : "Live (Ready)"}
                 </span>
               </div>
             }
           />
           <TooltipContent>
-            {isMock
-              ? "Development mock adapter active (NEXT_PUBLIC_MOCK_MODE=true)"
-              : "Connected to backend /api/v1 & SSE /events"}
+            Connected to backend /api/v1 &amp; SSE /events
           </TooltipContent>
         </Tooltip>
 

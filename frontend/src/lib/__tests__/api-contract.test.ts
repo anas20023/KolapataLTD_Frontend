@@ -1,16 +1,9 @@
-import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
+import { describe, expect, it, vi, afterEach } from "vitest";
 import { ApiError, apiFetch, apiFetchEnvelope } from "../api";
 import { fetchIncidents } from "../backend-adapter";
 
 describe("Frontend API envelope & error handling", () => {
-  const originalEnv = process.env.NEXT_PUBLIC_MOCK_MODE;
-
-  beforeEach(() => {
-    process.env.NEXT_PUBLIC_MOCK_MODE = "false";
-  });
-
   afterEach(() => {
-    process.env.NEXT_PUBLIC_MOCK_MODE = originalEnv;
     vi.restoreAllMocks();
   });
 

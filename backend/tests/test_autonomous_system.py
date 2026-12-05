@@ -174,7 +174,8 @@ def test_autonomous_end_to_end_pipeline_with_gemini_rag_and_no_leakage(tmp_path)
     assert feed["data"][0]["verification"]["recovered"] is True
 
 
-def test_autonomy_policies_l0_l1_l2_l3_and_simultaneous_incidents(tmp_path) -> None:
+def test_autonomy_policies_l0_l1_l2_l3_and_simultaneous_incidents(tmp_path, monkeypatch) -> None:
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     db_url = f"sqlite:///{(tmp_path / 'policies.db').as_posix()}"
     store = SqlAlchemyAuditStore(db_url, create_schema=True)
     orch = AutonomousOrchestrator(store, gemini_client=None)
@@ -214,8 +215,9 @@ def test_autonomy_policies_l0_l1_l2_l3_and_simultaneous_incidents(tmp_path) -> N
         assert len(store.list_saga_steps(d_id)) == 1
 
 
-def test_all_nine_currently_supported_scenarios_autonomous_matrix(tmp_path) -> None:
+def test_all_nine_currently_supported_scenarios_autonomous_matrix(tmp_path, monkeypatch) -> None:
     """Verify all 9 currently supported scenarios (A, B, C, D, F, G, I, Q, R) run end-to-end autonomously."""
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     assert SUPPORTED_AUTONOMOUS_SCENARIOS == ("A", "B", "C", "D", "F", "G", "I", "Q", "R")
 
     results: dict[str, IncidentStatus] = {}
@@ -357,4 +359,115 @@ def test_run_isolation_and_distinct_scenario_detections(tmp_path, monkeypatch) -
         },
     )
     assert bad_prop["ok"] is False
+
+
+def test_creative_mesh_incidents_healthy_defaults_topology_intervals_and_smtp(tmp_path, monkeypatch) -> None:
+    """Verify healthy-by-default services, creative multi-service mesh faults & non-problem ticks, 1/2/5/10m intervals, and SMTP alerts."""
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("SMTP_HOST", raising=False)
+    db_url = f"sqlite:///{(tmp_path / 'creative.db').as_posix()}"
+    app = create_app(db_url, seed=False, autonomous=False)
+
+    # 1. With zero incidents, ALL services & topology nodes are ready/healthy by default (never payments-api stuck degraded)
+    svcs_before = _route(app, "/api/v1/services")()["data"]
+    assert all(s["readiness"] == "ready" for s in svcs_before)
+    topo_before = _route(app, "/api/v1/topology")()["data"]
+    assert all(n["status"] == "healthy" for n in topo_before["nodes"])
+    assert all(e["note"] is None for e in topo_before["edges"])
+
+    # 2. Interval presets (1, 2, 5, 10 mins)
+    for sec in (60.0, 120.0, 300.0, 600.0):
+        cfg = _route(app, "/api/v1/autonomous/config", "POST")(
+            AutonomousConfigRequest(interval_seconds=sec)
+        )["data"]
+        assert cfg["interval_seconds"] == sec
+
+    # 3. Run multiple creative cycles -> produces both healthy non-problem checks AND multi-service mesh faults
+    observed_services: set[str] = set()
+    non_problem_seen = False
+    for _ in range(18):
+        tick = _route(app, "/api/v1/autonomous/tick", "POST")(
+            AutonomousTickRequest(emit_baseline=True, force_inject=True, scenario_id="CREATIVE")
+        )["data"]
+        if not tick["detected_incidents"]:
+            non_problem_seen = True
+        else:
+            inc = app.state.store.get_incident(tick["detected_incidents"][0])
+            assert inc is not None
+            observed_services.update(inc.blast_radius)
+    assert len(observed_services - {"gateway-edge", "payments-api", "ledger-service"}) >= 1 or len(observed_services) >= 3
+    assert non_problem_seen or len(observed_services) >= 3
+
+    # 4. Topology reflects currently active affected mesh nodes & edges dynamically
+    topo_after = _route(app, "/api/v1/topology")()["data"]
+    assert any(n["status"] in {"degraded", "critical"} for n in topo_after["nodes"])
+    assert any(e["note"] is not None for e in topo_after["edges"])
+
+    # 5. SMTP status + mock send path
+    smtp_status = _route(app, "/api/v1/controls/smtp")()["data"]
+    assert smtp_status["configured"] is False
+    smtp_res = _route(app, "/api/v1/controls/smtp/test", "POST")()["data"]
+    assert smtp_res["sent"] is False and smtp_res["status"] == "not_configured"
+
+    import smtplib
+
+    from cha_bagan.adapters.email_service import SmtpConfig, SmtpEmailService
+
+    sent_msgs: list[tuple[str, str]] = []
+
+    class FakeSmtp:
+        def __init__(self, host, port, timeout=15):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def ehlo(self):
+            pass
+
+        def starttls(self):
+            pass
+
+        def login(self, user, pw):
+            pass
+
+        def send_message(self, msg):
+            html_part = msg.get_body(preferencelist=("html",))
+            sent_msgs.append((msg["Subject"], html_part.get_content() if html_part else ""))
+
+    monkeypatch.setattr(smtplib, "SMTP", FakeSmtp)
+    svc = SmtpEmailService(
+        SmtpConfig(
+            host="smtp.example.com",
+            port=587,
+            username="ops@example.com",
+            password="secret",
+            from_email="ops@example.com",
+            recipients=["oncall@example.com"],
+            use_tls=True,
+            use_ssl=False,
+        )
+    )
+    res = svc.send_incident_notification("incident.detected", {"incident_id": "INC-1", "severity": "SEV-1", "summary": "kyc pool full"})
+    assert res["sent"] is True
+    assert len(sent_msgs) == 1
+    assert "Plus Jakarta Sans" in sent_msgs[0][1]
+    assert "IBM Plex Mono" in sent_msgs[0][1]
+    assert "INC-1" in sent_msgs[0][1]
+
+    # Selective outbox email policy: skip SEV-2 detection & recovery.verified; send SEV-1, approval.requested, unusual.activity, incident.escalated
+    orch = AutonomousOrchestrator(app.state.store, gemini_client=None, email_service=svc)
+    sent_msgs.clear()
+    orch._handle_outbox_event({"event_type": "incident.detected", "payload": {"incident_id": "INC-X", "severity": "SEV-2", "summary": "minor"}})
+    orch._handle_outbox_event({"event_type": "recovery.verified", "payload": {"incident_id": "INC-X", "severity": "SEV-1", "summary": "recovered"}})
+    assert len(sent_msgs) == 0
+    orch._handle_outbox_event({"event_type": "incident.detected", "payload": {"incident_id": "INC-1", "severity": "SEV-1", "summary": "critical"}})
+    orch._handle_outbox_event({"event_type": "approval.requested", "payload": {"incident_id": "INC-2", "severity": "SEV-2", "summary": "needs approval"}})
+    orch._handle_outbox_event({"event_type": "unusual.activity", "payload": {"incident_id": "INC-3", "severity": "SEV-1", "summary": "prompt injection"}})
+    orch._handle_outbox_event({"event_type": "incident.escalated", "payload": {"incident_id": "INC-4", "severity": "SEV-1", "summary": "escalated"}})
+    assert len(sent_msgs) == 4
+
 

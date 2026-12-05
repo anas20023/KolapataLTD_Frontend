@@ -80,13 +80,6 @@ const NODE_POSITIONS: Record<string, { x: number; y: number }> = {
   "fx-rates-cache": { x: 960, y: 330 },
 };
 
-const INCIDENT_PATH_NODES = new Set([
-  "gateway-edge",
-  "payments-api",
-  "ledger-service",
-]);
-const INCIDENT_PATH_EDGES = new Set(["e-gw-pay", "e-pay-led"]);
-
 function ServiceNode({ data }: NodeProps<Node<ServiceNodeData>>) {
   const { node, service, isSelected, isIncidentHighlighted, isDimmed } = data;
   const isOffEdge = node.tier === "off-edge";
@@ -289,7 +282,7 @@ export function TopologyGraphView() {
   const servicesQuery = useServicesQuery();
   const theme = useUiStore((s) => s.theme);
 
-  const [selectedNodeId, setSelectedNodeId] = useState<string>("ledger-service");
+  const [selectedNodeId, setSelectedNodeId] = useState<string>("");
   const [highlightIncidentPath, setHighlightIncidentPath] = useState<boolean>(true);
   const [animateFlow, setAnimateFlow] = useState<boolean>(true);
 
@@ -315,13 +308,20 @@ export function TopologyGraphView() {
   const rawEdges = topologyQuery.data?.edges ?? [];
   const servicesById = new Map((servicesQuery.data?.items ?? []).map((s) => [s.id, s]));
 
+  const activeIncidentNodes = new Set(
+    rawNodes.filter((n) => n.status !== "healthy").map((n) => n.id)
+  );
+  const hasActiveDegradation = activeIncidentNodes.size > 0;
+  const effectiveSelectedId =
+    selectedNodeId || rawNodes.find((n) => n.status !== "healthy")?.id || rawNodes[0]?.id || "";
+
   const nodes: Node<ServiceNodeData>[] = rawNodes.map((n, index) => {
     const pos = NODE_POSITIONS[n.id] ?? {
       x: 80 + (index % 4) * 280,
       y: 80 + Math.floor(index / 4) * 160,
     };
-    const isIncidentHighlighted = highlightIncidentPath && INCIDENT_PATH_NODES.has(n.id);
-    const isDimmed = highlightIncidentPath && !INCIDENT_PATH_NODES.has(n.id);
+    const isIncidentHighlighted = highlightIncidentPath && activeIncidentNodes.has(n.id);
+    const isDimmed = highlightIncidentPath && hasActiveDegradation && !activeIncidentNodes.has(n.id);
 
     return {
       id: n.id,
@@ -330,7 +330,7 @@ export function TopologyGraphView() {
       data: {
         node: n,
         service: servicesById.get(n.id),
-        isSelected: selectedNodeId === n.id,
+        isSelected: effectiveSelectedId === n.id,
         isIncidentHighlighted,
         isDimmed,
       },
@@ -340,8 +340,8 @@ export function TopologyGraphView() {
   const edges: Edge<TrafficEdgeData>[] = rawEdges.map((e) => {
     const targetNode = rawNodes.find((n) => n.id === e.target);
     const isOffEdge = targetNode?.tier === "off-edge";
-    const isIncidentEdge = INCIDENT_PATH_EDGES.has(e.id);
-    const isDimmed = highlightIncidentPath && !isIncidentEdge;
+    const isIncidentEdge = Boolean(e.note) || (e.status !== undefined && e.status !== "healthy") || activeIncidentNodes.has(e.target);
+    const isDimmed = highlightIncidentPath && hasActiveDegradation && !isIncidentEdge;
 
     return {
       id: e.id,
@@ -370,7 +370,7 @@ export function TopologyGraphView() {
     };
   });
 
-  const selectedNode = rawNodes.find((n) => n.id === selectedNodeId) ?? rawNodes[0];
+  const selectedNode = rawNodes.find((n) => n.id === effectiveSelectedId) ?? rawNodes[0];
   const selectedService = selectedNode ? servicesById.get(selectedNode.id) : undefined;
 
   return (

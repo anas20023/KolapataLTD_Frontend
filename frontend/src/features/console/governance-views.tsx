@@ -53,7 +53,6 @@ import {
   useAgentRunsQuery,
   useApprovalDecisionMutation,
   useApprovalsQuery,
-  useAutonomousStatusQuery,
   useHistoryQuery,
   usePlatformMetricsQuery,
   usePlatformStatusQuery,
@@ -61,8 +60,6 @@ import {
   useScenariosQuery,
   useStartAgentRunMutation,
   useTakeoverAgentRunMutation,
-  useTriggerAutonomousTickMutation,
-  useUpdateAutonomousConfigMutation,
 } from "@/features/console/queries";
 import { DataSourceBanner } from "@/features/shared/data-source-banner";
 import { ApiError } from "@/lib/api";
@@ -765,11 +762,6 @@ export function ScenariosView() {
 export function PlatformView() {
   const platformQuery = usePlatformStatusQuery();
   const metricsQuery = usePlatformMetricsQuery();
-  const autoQuery = useAutonomousStatusQuery();
-  const autoConfigMutation = useUpdateAutonomousConfigMutation();
-  const autoTickMutation = useTriggerAutonomousTickMutation();
-  const [tickResult, setTickResult] = useState<string | null>(null);
-  const [tickError, setTickError] = useState<string | null>(null);
 
   if (platformQuery.isLoading) {
     return <LoadingState label="Loading platform health..." rows={3} />;
@@ -849,145 +841,6 @@ export function PlatformView() {
           </CardHeader>
         </Card>
       </div>
-
-      <Card>
-        <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
-          <div>
-            <CardTitle className="flex items-center gap-2 text-base">
-              <Bot className="size-4 text-primary" aria-hidden="true" />
-              Autonomous Simulator &amp; Incident Commander
-            </CardTitle>
-            <CardDescription className="text-xs">
-              Continuous fault blueprint emission, independent monitoring, Gemini native tool calling &amp; verification
-            </CardDescription>
-          </div>
-          {autoQuery.data ? (
-            <Badge variant={autoQuery.data.enabled ? "default" : "secondary"} className="font-mono text-[10px]">
-              {autoQuery.data.enabled ? "AUTONOMOUS: ACTIVE" : "AUTONOMOUS: PAUSED"} ·{" "}
-              {autoQuery.data.worker_thread_alive ? "THREAD LIVE" : "ON-DEMAND"}
-            </Badge>
-          ) : null}
-        </CardHeader>
-        <CardContent className="space-y-3 text-xs">
-          {autoQuery.data ? (
-            <>
-              <div className="grid gap-3 font-mono sm:grid-cols-4">
-                <div>
-                  <div className="text-[11px] text-muted-foreground">Logical Clock</div>
-                  <div>{formatBstDateTime(autoQuery.data.logical_clock_utc)}</div>
-                </div>
-                <div>
-                  <div className="text-[11px] text-muted-foreground">Mode / Interval</div>
-                  <div>
-                    {autoQuery.data.mode} / {autoQuery.data.interval_seconds}s
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[11px] text-muted-foreground">Cycles / Pending</div>
-                  <div>
-                    {autoQuery.data.cycle_count} / {autoQuery.data.pending_monitoring_runs ?? 0}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[11px] text-muted-foreground">Active Sims</div>
-                  <div>{autoQuery.data.active_simulation_runs ?? 0}</div>
-                </div>
-              </div>
-              <p className="rounded border border-border bg-muted/30 px-2.5 py-1.5 font-mono text-[11px] text-muted-foreground">
-                Last cycle: {autoQuery.data.last_summary}
-              </p>
-              <div className="flex flex-wrap items-center gap-2">
-                <Select
-                  value={autoQuery.data.mode}
-                  onValueChange={(v) => {
-                    if (!v) return;
-                    void autoConfigMutation.mutateAsync({
-                      mode: v as "randomized" | "sequential" | "scheduled" | "manual",
-                    });
-                  }}
-                >
-                  <SelectTrigger className="h-8 w-36 text-xs" aria-label="Simulator mode">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="sequential">sequential</SelectItem>
-                    <SelectItem value="randomized">randomized</SelectItem>
-                    <SelectItem value="scheduled">scheduled</SelectItem>
-                    <SelectItem value="manual">manual</SelectItem>
-                  </SelectContent>
-                </Select>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={autoConfigMutation.isPending}
-                  onClick={() =>
-                    void autoConfigMutation.mutateAsync({
-                      enabled: !autoQuery.data?.enabled,
-                    })
-                  }
-                >
-                  {autoQuery.data.enabled ? "Pause Autonomous Loop" : "Resume Autonomous Loop"}
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  disabled={autoTickMutation.isPending}
-                  onClick={() => {
-                    setTickError(null);
-                    setTickResult(null);
-                    void autoTickMutation
-                      .mutateAsync({ emit_baseline: true, force_inject: false })
-                      .then((res) => setTickResult(`Cycle #${res.cycle}: ${res.summary}`))
-                      .catch((err) =>
-                        setTickError(err instanceof Error ? err.message : "Tick failed")
-                      );
-                  }}
-                >
-                  <Play className="size-3.5" aria-hidden="true" />
-                  Run Monitor/Commander Tick
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  disabled={autoTickMutation.isPending}
-                  onClick={() => {
-                    setTickError(null);
-                    setTickResult(null);
-                    void autoTickMutation
-                      .mutateAsync({ emit_baseline: true, force_inject: true })
-                      .then((res) => setTickResult(`Cycle #${res.cycle} (injected): ${res.summary}`))
-                      .catch((err) =>
-                        setTickError(err instanceof Error ? err.message : "Fault injection tick failed")
-                      );
-                  }}
-                >
-                  Inject Next Fault &amp; Tick
-                </Button>
-              </div>
-            </>
-          ) : (
-            <p className="text-muted-foreground">
-              {autoQuery.isLoading ? "Loading autonomous subsystem..." : "Autonomous endpoint unavailable."}
-            </p>
-          )}
-          {tickResult ? (
-            <Alert>
-              <ShieldCheck className="size-4" aria-hidden="true" />
-              <AlertTitle>Autonomous Cycle Complete</AlertTitle>
-              <AlertDescription className="font-mono text-xs">{tickResult}</AlertDescription>
-            </Alert>
-          ) : null}
-          {tickError ? (
-            <Alert variant="destructive">
-              <AlertTriangle className="size-4" aria-hidden="true" />
-              <AlertTitle>Autonomous Cycle Error</AlertTitle>
-              <AlertDescription>{tickError}</AlertDescription>
-            </Alert>
-          ) : null}
-        </CardContent>
-      </Card>
 
       <Card>
         <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
