@@ -18,7 +18,9 @@ Create `frontend/.env` with your database, auth, and backend URLs:
 
 ```env
 BASE_API__URL=http://127.0.0.1:8000
-NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:8000/api/v1
+NEXT_PUBLIC_API_BASE_URL=http://localhost:8000
+NEXT_PUBLIC_MOCK_MODE=false
+NEXT_PUBLIC_ENABLE_SSE=false
 NEXT_PUBLIC_APP_URL=http://localhost:3000
 
 DATABASE_URL="postgresql://USER:PASSWORD@HOST:5432/DATABASE?sslmode=require"
@@ -76,7 +78,7 @@ npm run build
 |---|---|
 | `/` | Operations Overview (KPIs, Edge SLI, active alerts, recent incidents) |
 | `/autonomous` | Autonomous Ops (`1 / 2 / 5 / 10 min` generator, AI creative or scenario inject, SMTP test, approvals) |
-| `/incidents`, `/incidents/[id]` | Incident list & full lifecycle workspace (attribution, plans, approvals, actions, verification, closure) |
+| `/incidents`, `/incidents/[id]` | Incident list & full lifecycle workspace (`L0`–`L3` attribution, 3-stage validated plans, approvals, Git remediation actions, verification, closure) |
 | `/services` | Service directory & paired-window SLO counterfactuals |
 | `/topology` | Interactive React Flow service-mesh graph highlighting live affected services & edges |
 | `/evidence`, `/changes` | Live pre-action metrics/logs/traces and Git/GitOps/Config change revisions |
