@@ -1415,13 +1415,45 @@ def create_app(
 
     @v1.get("/alerts", tags=["Platform"], response_model=ApiResponse[list[dict[str, Any]]], summary="Get the 3 mandatory 14B platform alerts")
     def get_alerts(
-        burn_1h: float = 0.7,
-        burn_5m: float = 0.7,
-        controller_reverted: bool = False,
+        burn_1h: float | None = None,
+        burn_5m: float | None = None,
+        controller_reverted: bool | None = None,
         request: Request = None,  # type: ignore[assignment]
     ) -> dict[str, Any]:
-        hb_age = store.get_worker_heartbeat_age_s()
-        alerts = evaluate_three_alerts(burn_1h=burn_1h, burn_5m=burn_5m, burn_threshold=14.4, worker_heartbeat_age_s=hb_age, worker_stall_threshold_s=60.0, controller_reverted=controller_reverted, now_iso=utc_now_iso())
+        slo_configs, obs_by_svc = store.get_slo_snapshot()
+        default_obj = float(_load_slo_yaml().get("slo", {}).get("default_objective", 0.999))
+        if obs_by_svc:
+            peak_burn = round(
+                max(
+                    obs["error_rate"] / max(1e-6, 1.0 - float(slo_configs.get(svc, {}).get("objective", default_obj)))
+                    for svc, obs in obs_by_svc.items()
+                ),
+                2,
+            )
+        else:
+            peak_burn = 0.2
+        eff_burn_1h = peak_burn if burn_1h is None else burn_1h
+        eff_burn_5m = peak_burn if burn_5m is None else burn_5m
+        if controller_reverted is None:
+            active_sims = store.list_simulations_by_status(["ACTIVE", "MONITORING"], limit=20)
+            eff_reverted = any(
+                bool((s.get("controller_state") or {}).get("self_heal_active"))
+                and bool(((s.get("controller_state") or {}).get("env_state") or {}).get("fault_active", True))
+                for s in active_sims
+            )
+        else:
+            eff_reverted = controller_reverted
+        raw_hb = store.get_worker_heartbeat_age_s()
+        hb_age = round(raw_hb, 1) if raw_hb is not None else None
+        alerts = evaluate_three_alerts(
+            burn_1h=eff_burn_1h,
+            burn_5m=eff_burn_5m,
+            burn_threshold=14.4,
+            worker_heartbeat_age_s=hb_age,
+            worker_stall_threshold_s=60.0,
+            controller_reverted=eff_reverted,
+            now_iso=utc_now_iso(),
+        )
         items = [{"id": a.id, "name": a.name, "severity": a.severity, "state": a.state, "condition": a.condition, "recovery_condition": a.recovery_condition, "window": a.window, "evidence_id": a.evidence_id, "fired_at": a.fired_at} for a in alerts]
         pag = PaginationMeta(page=1, page_size=len(items) or 1, total_items=len(items), total_pages=1, has_next=False, has_previous=False)
         return _ok(request, items, pagination=pag)
