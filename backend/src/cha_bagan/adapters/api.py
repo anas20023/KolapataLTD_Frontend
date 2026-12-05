@@ -1072,7 +1072,17 @@ def create_app(
             raise AppApiError(ErrorCode.INCIDENT_NOT_FOUND, f"Unknown incident: {incident_id}", [{"entity": "incident", "id": incident_id}])
         target_plan_id = body.plan_id or body.approval_id
         plan = store.get_latest_plan(incident_id)
-        if plan is None or (target_plan_id and plan.id != target_plan_id):
+        if plan is None:
+            raise AppApiError(ErrorCode.APPROVAL_NOT_FOUND, f"No plan found for incident: {incident_id}", [{"incident_id": incident_id}])
+        if target_plan_id and plan.id != target_plan_id:
+            existing_row = store.get_plan_row(target_plan_id)
+            if existing_row and existing_row["incident_id"] == incident_id:
+                raise AppApiError(
+                    ErrorCode.INVALID_STATE_TRANSITION,
+                    f"Plan {target_plan_id} (v{existing_row['version']}) was superseded by {plan.id} (v{plan.version}).",
+                    [{"plan_id": target_plan_id, "latest_plan_id": plan.id}],
+                    status_code=409,
+                )
             raise AppApiError(ErrorCode.APPROVAL_NOT_FOUND, f"Unknown plan/approval: {target_plan_id}", [{"plan_id": target_plan_id}])
         if plan.approval_state == "ESCALATED":
             raise AppApiError(ErrorCode.POLICY_BLOCKED_CONFLICT, "Blocked controller conflict cannot be approved; use GitOps PR workflow.")

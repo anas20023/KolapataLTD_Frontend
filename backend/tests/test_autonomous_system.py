@@ -107,7 +107,7 @@ def test_autonomous_end_to_end_pipeline_with_gemini_rag_and_no_leakage(tmp_path)
     # Set L3 autonomy so authorized reversible remediation runs automatically
     _route(app, "/api/v1/controls/autonomy", "POST")(AutonomyRequest(autonomy=AutonomyLevel.L3, actor="ops-lead"))
     _route(app, "/api/v1/autonomous/config", "POST")(
-        AutonomousConfigRequest(enabled=True, mode="sequential", interval_seconds=1.0)
+        AutonomousConfigRequest(enabled=True, mode="sequential", interval_seconds=60.0)
     )
 
     # Tick 1 (Scenario I): Older pool commit at L3 executes automatically without human intervention,

@@ -1,36 +1,84 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# CHA-BAGAN OPS AI — Frontend Setup & Run Guide
 
-## Getting Started
+Next.js `16.4.6` (App Router) + React `19.3` + Tailwind CSS `v4` operations console for Kolapata Pay, backed by live FastAPI `/api/v1/*` endpoints and **PostgreSQL + Prisma 7 + Better Auth**.
 
-First, run the development server:
+---
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+## 1. Prerequisites
+
+- **Node.js** `v24+` and `npm`
+- **PostgreSQL** database (shared or dedicated) for Better Auth (`user`, `session`, `account`, `verification`)
+- **Running Backend API** on `http://127.0.0.1:8000` (see [../backend/README.md](../backend/README.md))
+
+---
+
+## 2. Environment Configuration (`frontend/.env`)
+
+Create `frontend/.env` with your database, auth, and backend URLs:
+
+```env
+BASE_API__URL=http://127.0.0.1:8000
+NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:8000/api/v1
+NEXT_PUBLIC_APP_URL=http://localhost:3000
+
+DATABASE_URL="postgresql://USER:PASSWORD@HOST:5432/DATABASE?sslmode=require"
+BETTER_AUTH_SECRET="replace-with-32-char-random-secret"
+BETTER_AUTH_URL="http://localhost:3000"
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+---
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## 3. Installation & Database Setup
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+```powershell
+cd frontend
+npm install
+npx prisma db push
+npx prisma generate
+```
 
-## Learn More
+---
 
-To learn more about Next.js, take a look at the following resources:
+## 4. Running the Frontend
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+### Development Mode
+```powershell
+cd frontend
+npm run dev
+```
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+### Production Build & Start
+```powershell
+cd frontend
+npm run build
+npm run start
+```
 
-## Deploy on Vercel
+Open [http://localhost:3000](http://localhost:3000). Unauthenticated requests redirect to `/login` (create an operator account at `/register`).
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+---
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+## 5. Verification Commands
+
+```powershell
+cd frontend
+npx next typegen
+npx tsc --noEmit
+npm run lint
+npm run build
+```
+
+---
+
+## 6. Console Pages (Live Backend-Driven)
+
+| Route | Purpose |
+|---|---|
+| `/` | Operations Overview (KPIs, Edge SLI, active alerts, recent incidents) |
+| `/autonomous` | Autonomous Ops (`1 / 2 / 5 / 10 min` generator, AI creative or scenario inject, SMTP test, approvals) |
+| `/incidents`, `/incidents/[id]` | Incident list & full lifecycle workspace (attribution, plans, approvals, actions, verification, closure) |
+| `/services` | Service directory & paired-window SLO counterfactuals |
+| `/topology` | Interactive React Flow service-mesh graph highlighting live affected services & edges |
+| `/evidence`, `/changes` | Live pre-action metrics/logs/traces and Git/GitOps/Config change revisions |
+| `/approvals`, `/agent`, `/audit` | Human authorization queue, Gemini/RAG step trajectories, and audit trail |
+| `/platform`, `/settings` | Backend health, `/metrics`, and Better Auth session management |
