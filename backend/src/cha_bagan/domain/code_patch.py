@@ -92,8 +92,26 @@ def validate_patch_scope(raw_path: str, *, repo_mode: str = "target_repo") -> Pa
         )
 
     if repo_mode == "custom":
-        custom_blocked_prefixes = ("tests/", "test/", ".git/", ".github/", ".env", ".venv/", "venv/", "cha_bagan/")
-        if lowered.startswith(custom_blocked_prefixes) or "/tests/" in lowered or "/test/" in lowered or lowered.endswith(".lock"):
+        custom_blocked_prefixes = (
+            "tests/",
+            "test/",
+            ".git/",
+            ".github/",
+            ".env",
+            ".venv/",
+            "venv/",
+            "node_modules/",
+            "cha_bagan/",
+        )
+        if (
+            lowered.startswith(custom_blocked_prefixes)
+            or "/tests/" in lowered
+            or "/test/" in lowered
+            or "/__tests__/" in lowered
+            or ".test." in lowered
+            or ".spec." in lowered
+            or lowered.endswith(".lock")
+        ):
             return PatchScopeVerdict(
                 allowed=False,
                 patch_kind="blocked",
@@ -107,12 +125,12 @@ def validate_patch_scope(raw_path: str, *, repo_mode: str = "target_repo") -> Pa
                 requires_human_approval=False,
                 reason=f"Custom repository config '{rel}' eligible under policy checks.",
             )
-        if lowered.endswith(".py"):
+        if lowered.endswith((".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")):
             return PatchScopeVerdict(
                 allowed=True,
                 patch_kind="source",
                 requires_human_approval=True,
-                reason=f"Custom Python source change '{rel}' requires mandatory human approval.",
+                reason=f"Custom source-code change '{rel}' requires mandatory human approval.",
             )
         return PatchScopeVerdict(
             allowed=False,
@@ -153,8 +171,14 @@ def validate_patch_scope(raw_path: str, *, repo_mode: str = "target_repo") -> Pa
     )
 
 
-def apply_bounded_source_snippet(source_text: str, expected_snippet: str, proposed_snippet: str) -> str:
-    """Replace one unique snippet in a Python file and verify AST syntax validity."""
+def apply_bounded_source_snippet(
+    source_text: str,
+    expected_snippet: str,
+    proposed_snippet: str,
+    *,
+    file_path: str = "",
+) -> str:
+    """Replace one unique snippet in a source file and verify Python AST when targeting .py."""
     if not expected_snippet or not expected_snippet.strip():
         raise ValueError("expected_current_value snippet must be non-empty for source patches.")
     count = source_text.count(expected_snippet)
@@ -163,10 +187,11 @@ def apply_bounded_source_snippet(source_text: str, expected_snippet: str, propos
             f"Expected unique snippet match (found {count}); provide a unique contextual snippet."
         )
     updated = source_text.replace(expected_snippet, proposed_snippet, 1)
-    try:
-        ast.parse(updated)
-    except SyntaxError as exc:
-        raise ValueError(f"Proposed Python patch introduces a syntax error: {exc.msg} (line {exc.lineno}).") from exc
+    if not file_path or file_path.lower().endswith(".py"):
+        try:
+            ast.parse(updated)
+        except SyntaxError as exc:
+            raise ValueError(f"Proposed Python patch introduces a syntax error: {exc.msg} (line {exc.lineno}).") from exc
     return updated
 
 

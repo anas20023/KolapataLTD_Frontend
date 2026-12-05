@@ -27,7 +27,10 @@ BACKEND_ROOT_DIR = Path(__file__).resolve().parents[3]
 DEFAULT_TARGET_REPO_DIR = BACKEND_ROOT_DIR / "target_repo"
 DEFAULT_SANDBOX_BASE_DIR = BACKEND_ROOT_DIR / ".sim_repos"
 SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
-IGNORED_SCAN_PARTS = frozenset({".git", "__pycache__", ".pytest_cache", ".venv", "venv", "node_modules", ".ruff_cache"})
+IGNORED_SCAN_PARTS = frozenset(
+    {".git", "__pycache__", ".pytest_cache", ".venv", "venv", "node_modules", ".ruff_cache", ".next", "dist"}
+)
+TS_JS_EXTENSIONS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
 
 
 def _sandbox_root() -> Path:
@@ -264,7 +267,16 @@ class SandboxRepoManager:
             _run_git(dep, ["branch", "-M", "main"])
 
         head_sha = self.head_revision(run_id)
-        self._write_meta(run_id, {"repo_mode": "custom", "source": clean_src, "baseline_sha": head_sha})
+        node_install = self._ensure_node_dependencies(dep)
+        self._write_meta(
+            run_id,
+            {
+                "repo_mode": "custom",
+                "source": clean_src,
+                "baseline_sha": head_sha,
+                "node_install": node_install,
+            },
+        )
         return {
             "run_id": run_id,
             "repo_mode": "custom",
@@ -272,6 +284,239 @@ class SandboxRepoManager:
             "deployed_dir": str(dep),
             "head_sha": head_sha,
             "short_head_sha": head_sha[:7],
+            "node_install": node_install,
+        }
+
+    def _ensure_node_dependencies(self, dep: Path) -> dict[str, Any]:
+        """Install JS/TS dependencies into isolated sandbox if package.json exists and npm is available."""
+        root_pkg = dep / "package.json"
+        if not root_pkg.exists():
+            return {"present": False}
+        excl = dep / ".git" / "info" / "exclude"
+        if excl.parent.exists():
+            existing_excl = excl.read_text(encoding="utf-8") if excl.exists() else ""
+            if "node_modules/" not in existing_excl:
+                excl.write_text(existing_excl.rstrip() + "\nnode_modules/\n.next/\ndist/\n", encoding="utf-8")
+        if (dep / "node_modules").exists():
+            return {"present": True, "installed": True, "cached": True}
+        npm_exe = shutil.which("npm")
+        if not npm_exe:
+            return {"present": True, "installed": False, "reason": "npm binary not found in PATH"}
+        cmd = (
+            [npm_exe, "ci", "--ignore-scripts", "--no-audit", "--no-fund"]
+            if (dep / "package-lock.json").exists()
+            else [npm_exe, "install", "--ignore-scripts", "--no-audit", "--no-fund"]
+        )
+        proc = subprocess.run(cmd, cwd=str(dep), capture_output=True, text=True, check=False, timeout=180)
+        if proc.returncode != 0 and cmd[1] == "ci":
+            proc = subprocess.run(
+                [npm_exe, "install", "--ignore-scripts", "--no-audit", "--no-fund"],
+                cwd=str(dep),
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=180,
+            )
+        return {
+            "present": True,
+            "installed": proc.returncode == 0,
+            "error": (proc.stderr or proc.stdout).strip()[:400] if proc.returncode != 0 else "",
+        }
+
+    def _link_candidate_node_modules(self, dep: Path, cand_dir: Path) -> list[Path]:
+        """Create read-only directory links for node_modules so candidate clones run tsc/eslint without full copy."""
+        links: list[Path] = []
+        for nm in sorted(dep.glob("node_modules")) + sorted(dep.glob("*/node_modules")):
+            if not nm.is_dir():
+                continue
+            rel = nm.relative_to(dep)
+            dst = cand_dir / rel
+            if dst.exists():
+                continue
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            if os.name == "nt":
+                proc = subprocess.run(
+                    ["cmd", "/c", "mklink", "/J", str(dst), str(nm)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=10,
+                )
+                if proc.returncode == 0:
+                    links.append(dst)
+            else:
+                os.symlink(str(nm), str(dst), target_is_directory=True)
+                links.append(dst)
+        return links
+
+    def _unlink_candidate_links(self, links: list[Path]) -> None:
+        for ln in links:
+            try:
+                if os.name == "nt":
+                    if ln.exists():
+                        os.rmdir(ln)
+                elif ln.is_symlink():
+                    ln.unlink()
+            except OSError:
+                pass
+
+    def _find_node_bin(self, pkg_dir: Path, repo_dir: Path, tool: str) -> str | None:
+        names = [f"{tool}.cmd", tool] if os.name == "nt" else [tool]
+        for base in (pkg_dir, repo_dir):
+            for n in names:
+                cand = base / "node_modules" / ".bin" / n
+                if cand.exists():
+                    return str(cand)
+        return None
+
+    def _scan_node_workspace(self, repo_dir: Path, findings: list[dict[str, Any]]) -> dict[str, Any]:
+        """Run TypeScript compiler (tsc), ESLint, and JS/TS test runner when configured."""
+        pkg_dirs: list[Path] = []
+        if (repo_dir / "package.json").exists():
+            pkg_dirs.append(repo_dir)
+        for child in sorted(repo_dir.iterdir()):
+            if child.is_dir() and child.name not in IGNORED_SCAN_PARTS and (child / "package.json").exists():
+                pkg_dirs.append(child)
+        if not pkg_dirs:
+            return {"present": False, "node_test_status": "not_present"}
+
+        tsc_ran = False
+        eslint_ran = False
+        test_statuses: list[str] = []
+        npm_exe = shutil.which("npm")
+        ts_diag_re = re.compile(r"^(.+?)\((\d+),(\d+)\):\s+error\s+(TS\d+):\s+(.+)$")
+
+        for pkg in pkg_dirs:
+            pkg_rel = "" if pkg == repo_dir else pkg.relative_to(repo_dir).as_posix()
+            # 1. TypeScript check
+            if (pkg / "tsconfig.json").exists():
+                tsc_bin = self._find_node_bin(pkg, repo_dir, "tsc")
+                if tsc_bin:
+                    tsc_ran = True
+                    tproc = subprocess.run(
+                        [tsc_bin, "--noEmit", "--pretty", "false"],
+                        cwd=str(pkg),
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                        timeout=60,
+                    )
+                    if tproc.returncode != 0:
+                        combined = (tproc.stdout or "") + "\n" + (tproc.stderr or "")
+                        parsed_any = False
+                        for line in combined.splitlines():
+                            m = ts_diag_re.match(line.strip())
+                            if m:
+                                parsed_any = True
+                                raw_fp = m.group(1).replace("\\", "/")
+                                rel_fp = (
+                                    f"{pkg_rel}/{raw_fp}".lstrip("/")
+                                    if pkg_rel and not raw_fp.startswith(f"{pkg_rel}/")
+                                    else raw_fp
+                                )
+                                findings.append(
+                                    {
+                                        "kind": "lint_error",
+                                        "file_path": rel_fp,
+                                        "line": int(m.group(2)),
+                                        "code": m.group(4),
+                                        "message": f"{rel_fp}:{m.group(2)} [{m.group(4)}] {m.group(5)}",
+                                    }
+                                )
+                        if not parsed_any:
+                            findings.append(
+                                {
+                                    "kind": "lint_error",
+                                    "file_path": f"{pkg_rel}/tsconfig.json".lstrip("/"),
+                                    "line": 1,
+                                    "code": "TSC_ERROR",
+                                    "message": f"TypeScript check failed in {pkg_rel or '.'}: {combined.strip()[:260]}",
+                                }
+                            )
+
+            # 2. ESLint check
+            has_eslint_cfg = any(
+                (pkg / fn).exists()
+                for fn in ("eslint.config.mjs", "eslint.config.js", "eslint.config.ts", ".eslintrc.json", ".eslintrc.js")
+            )
+            if has_eslint_cfg:
+                eslint_bin = self._find_node_bin(pkg, repo_dir, "eslint")
+                if eslint_bin:
+                    eslint_ran = True
+                    eproc = subprocess.run(
+                        [eslint_bin, "--format", "json", "."],
+                        cwd=str(pkg),
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                        timeout=60,
+                    )
+                    if eproc.stdout.strip():
+                        try:
+                            erows = json.loads(eproc.stdout)
+                        except ValueError:
+                            erows = []
+                        for er in erows if isinstance(erows, list) else []:
+                            fpath = str(er.get("filePath", ""))
+                            try:
+                                rel_fp = Path(fpath).resolve().relative_to(repo_dir.resolve()).as_posix()
+                            except ValueError:
+                                rel_fp = fpath.replace("\\", "/")
+                            for msg in er.get("messages", [])[:15]:
+                                if int(msg.get("severity", 0)) < 2:
+                                    continue
+                                rule = str(msg.get("ruleId") or "ESLINT")
+                                line_n = int(msg.get("line") or 1)
+                                findings.append(
+                                    {
+                                        "kind": "lint_error",
+                                        "file_path": rel_fp,
+                                        "line": line_n,
+                                        "code": rule,
+                                        "message": f"{rel_fp}:{line_n} [{rule}] {msg.get('message', '')}",
+                                    }
+                                )
+
+            # 3. Package test suite (skip root aggregator if subpackages run individually)
+            if pkg != repo_dir and npm_exe:
+                try:
+                    pkg_json = json.loads((pkg / "package.json").read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    pkg_json = {}
+                test_cmd_str = str((pkg_json.get("scripts") or {}).get("test", "")).strip()
+                if test_cmd_str and "no test specified" not in test_cmd_str.lower():
+                    env = {**os.environ, "CI": "true", "FORCE_COLOR": "0"}
+                    pproc = subprocess.run(
+                        [npm_exe, "test"],
+                        cwd=str(pkg),
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                        timeout=30,
+                    )
+                    out_txt = ((pproc.stdout or "") + "\n" + (pproc.stderr or "")).strip()[:2000]
+                    if pproc.returncode == 0:
+                        test_statuses.append(f"{pkg_rel or '.'}:passed")
+                    else:
+                        test_statuses.append(f"{pkg_rel or '.'}:failed(rc={pproc.returncode})")
+                        findings.append(
+                            {
+                                "kind": "test_failure",
+                                "file_path": f"{pkg_rel}/package.json".lstrip("/"),
+                                "line": 1,
+                                "code": "NPM_TEST_FAIL",
+                                "message": f"JS/TS test suite failed in {pkg_rel or '.'} (rc={pproc.returncode}): {out_txt.splitlines()[-1] if out_txt else 'failed'}",
+                                "output": out_txt,
+                            }
+                        )
+
+        return {
+            "present": True,
+            "packages": len(pkg_dirs),
+            "tsc_ran": tsc_ran,
+            "eslint_ran": eslint_ran,
+            "node_test_status": ", ".join(test_statuses) if test_statuses else "not_present",
         }
 
     def _scan_directory(self, repo_dir: Path, *, repo_mode: str) -> dict[str, Any]:
@@ -279,6 +524,7 @@ class SandboxRepoManager:
         findings: list[dict[str, Any]] = []
         scanned_configs = 0
         scanned_py = 0
+        scanned_ts_js = 0
         py_files: list[Path] = []
         has_tests = False
 
@@ -292,6 +538,8 @@ class SandboxRepoManager:
             low = rel.lower()
             if (low.startswith(("tests/", "test/", "test_")) or "/test_" in low) and low.endswith(".py"):
                 has_tests = True
+            if low.endswith(TS_JS_EXTENSIONS):
+                scanned_ts_js += 1
             if low.endswith(".py"):
                 scanned_py += 1
                 py_files.append(p)
@@ -423,14 +671,19 @@ class SandboxRepoManager:
                     }
                 )
 
+        node_scan = self._scan_node_workspace(repo_dir, findings) if repo_mode == "custom" else {"present": False, "node_test_status": "not_present"}
+
         return {
             "healthy": len(findings) == 0,
             "finding_count": len(findings),
-            "findings": findings,
+            "findings": findings[:50],
             "scanned_configs": scanned_configs,
             "scanned_python_files": scanned_py,
+            "scanned_ts_js_files": scanned_ts_js,
             "pytest_status": pytest_summary,
             "pytest_output": pytest_output,
+            "node_scan": node_scan,
+            "node_test_status": node_scan.get("node_test_status", "not_present"),
         }
 
     def scan_repository_issues(self, run_id: str) -> dict[str, Any]:
@@ -469,9 +722,9 @@ class SandboxRepoManager:
         root = dep.resolve()
         files: list[str] = []
         for p in sorted(base.rglob("*")):
-            if p.is_file() and ".git" not in p.parts and "__pycache__" not in p.parts:
+            if p.is_file() and not any(part in IGNORED_SCAN_PARTS for part in p.relative_to(root).parts):
                 files.append(p.relative_to(root).as_posix())
-        return files[:100]
+        return files[:300]
 
     def read_repo_file(
         self, run_id: str, rel_path: str, *, start_line: int = 1, end_line: int = 150
@@ -646,7 +899,8 @@ class SandboxRepoManager:
         norm_path = normalize_repo_relative_path(patch.file_path) or patch.file_path
         cand_dir = self.run_dir(run_id) / "candidates" / f"cand-{uuid.uuid4().hex[:8]}"
         cand_dir.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(dep, cand_dir)
+        shutil.copytree(dep, cand_dir, ignore=shutil.ignore_patterns("node_modules", ".next"))
+        node_links = self._link_candidate_node_modules(dep, cand_dir)
 
         try:
             target_file = self._resolve_safe_file(cand_dir, norm_path)
@@ -663,7 +917,10 @@ class SandboxRepoManager:
                 orig_text = target_file.read_text(encoding="utf-8")
                 try:
                     updated_text = apply_bounded_source_snippet(
-                        orig_text, patch.expected_current_value, patch.proposed_value
+                        orig_text,
+                        patch.expected_current_value,
+                        patch.proposed_value,
+                        file_path=norm_path,
                     )
                 except ValueError as exc:
                     msg = str(exc)
@@ -685,12 +942,26 @@ class SandboxRepoManager:
 
                 dep_scan = self._scan_directory(dep, repo_mode="custom")
                 cand_scan = self._scan_directory(cand_dir, repo_mode="custom")
-                file_lint_clear = not any(
-                    f.get("file_path") == norm_path and f.get("kind") in {"lint_error", "config_error"}
+                dep_file_errs = sum(1 for f in dep_scan["findings"] if f.get("file_path") == norm_path)
+                cand_file_errs = sum(
+                    1
                     for f in cand_scan["findings"]
+                    if f.get("file_path") == norm_path and f.get("kind") in {"lint_error", "config_error"}
                 )
-                inv_passed = cand_scan["pytest_status"] in {"passed", "not_present"} and file_lint_clear
-                beh_passed = cand_scan["finding_count"] < dep_scan["finding_count"] or cand_scan["healthy"]
+                file_lint_clear = cand_file_errs == 0
+                node_tests_ok = cand_scan.get("node_test_status", "not_present") in {"not_present"} or (
+                    "failed" not in str(cand_scan.get("node_test_status", ""))
+                    or (
+                        cand_scan.get("node_test_status") == dep_scan.get("node_test_status")
+                        and file_lint_clear
+                    )
+                )
+                inv_passed = cand_scan["pytest_status"] in {"passed", "not_present"} and node_tests_ok and file_lint_clear
+                beh_passed = (
+                    cand_scan["finding_count"] < dep_scan["finding_count"]
+                    or cand_file_errs < dep_file_errs
+                    or cand_scan["healthy"]
+                )
                 all_passed = bool(inv_passed and beh_passed)
                 return {
                     "passed": all_passed,
@@ -703,16 +974,19 @@ class SandboxRepoManager:
                     "deployed_revision": head_sha,
                     "unified_diff": unified_diff,
                     "reason": (
-                        "Candidate Python source patch passed syntax, lint, and test checks (human approval required)."
+                        "Candidate source patch passed syntax, lint/typecheck, and test checks (human approval required)."
                         if all_passed
-                        else f"Candidate source validation failed: pytest={cand_scan['pytest_status']}, findings={cand_scan['finding_count']}."
+                        else f"Candidate source validation failed: pytest={cand_scan['pytest_status']}, node_test={cand_scan.get('node_test_status')}, findings={cand_scan['finding_count']}."
                     ),
                     "stages": {
-                        "structural": {"passed": True, "reason": f"Unique snippet applied & AST-valid on {norm_path}."},
-                        "invariant_tests": {"passed": inv_passed, "reason": f"pytest={cand_scan['pytest_status']}; file_lint_clear={file_lint_clear}"},
+                        "structural": {"passed": True, "reason": f"Unique snippet applied on {norm_path}."},
+                        "invariant_tests": {
+                            "passed": inv_passed,
+                            "reason": f"pytest={cand_scan['pytest_status']}; node_test={cand_scan.get('node_test_status')}; file_lint_clear={file_lint_clear}",
+                        },
                         "behavioral_replay": {
                             "passed": beh_passed,
-                            "reason": f"Findings reduced {dep_scan['finding_count']} -> {cand_scan['finding_count']} (healthy={cand_scan['healthy']}).",
+                            "reason": f"Findings {dep_scan['finding_count']} -> {cand_scan['finding_count']} (file errors {dep_file_errs} -> {cand_file_errs}, healthy={cand_scan['healthy']}).",
                             "deployed_findings": dep_scan["finding_count"],
                             "candidate_findings": cand_scan["finding_count"],
                         },
@@ -874,6 +1148,7 @@ class SandboxRepoManager:
                 },
             }
         finally:
+            self._unlink_candidate_links(node_links)
             shutil.rmtree(cand_dir, ignore_errors=True)
 
     def deploy_validated_patch(
@@ -901,7 +1176,10 @@ class SandboxRepoManager:
         if scope.patch_kind == "source":
             orig_text = target_file.read_text(encoding="utf-8")
             updated_text = apply_bounded_source_snippet(
-                orig_text, patch.expected_current_value, patch.proposed_value
+                orig_text,
+                patch.expected_current_value,
+                patch.proposed_value,
+                file_path=norm_path,
             )
             branch = f"fix/{re.sub(r'[^a-zA-Z0-9_-]', '-', run_id.lower())}-{uuid.uuid4().hex[:4]}"
             _run_git(dep, ["checkout", "-b", branch])

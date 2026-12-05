@@ -254,3 +254,116 @@ def test_custom_python_repo_l3_requires_approval_then_fixes_and_recovers(tmp_pat
     # Original git repo stays clean & unmodified
     assert subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(py_repo), check=True, capture_output=True, text=True).stdout.strip() == orig_head
     assert "return a - b" in (py_repo / "app" / "calculator.py").read_text(encoding="utf-8")
+
+
+def test_custom_node_workspace_scan_and_ts_js_approval_gate(tmp_path, monkeypatch) -> None:
+    """Verify JS/TS test scanning, protected test file guardrails, human-gated source fix at L3, and post-merge recovery."""
+    import json
+    import shutil
+
+    if not shutil.which("npm"):
+        return
+
+    node_repo = tmp_path / "node_workspace_repo"
+    (node_repo / "server" / "src" / "tests").mkdir(parents=True, exist_ok=True)
+    (node_repo / "package.json").write_text(json.dumps({"name": "ws-root", "private": True, "workspaces": ["server"]}), encoding="utf-8")
+    (node_repo / "server" / "package.json").write_text(
+        json.dumps({"name": "ws-server", "type": "module", "scripts": {"test": "node --test src/tests/sum.test.mjs"}}),
+        encoding="utf-8",
+    )
+    # Create empty node_modules marker so offline test skips network npm install cleanly
+    (node_repo / "node_modules").mkdir(exist_ok=True)
+    (node_repo / "server" / "src" / "math.mjs").write_text("export function sum(a, b) {\n  return a - b;\n}\n", encoding="utf-8")
+    (node_repo / "server" / "src" / "tests" / "sum.test.mjs").write_text(
+        "import test from 'node:test';\n"
+        "import assert from 'node:assert/strict';\n"
+        "import { sum } from '../math.mjs';\n"
+        "test('sum adds', () => { assert.equal(sum(2, 3), 5); });\n",
+        encoding="utf-8",
+    )
+
+    assert validate_patch_scope("server/src/math.mjs", repo_mode="custom").allowed is True
+    assert validate_patch_scope("server/src/app.ts", repo_mode="custom").requires_human_approval is True
+    assert validate_patch_scope("server/src/tests/sum.test.mjs", repo_mode="custom").allowed is False
+    assert validate_patch_scope("server/src/auth.spec.ts", repo_mode="custom").allowed is False
+
+    class FakeJsModels:
+        def __init__(self) -> None:
+            self.step = 0
+
+        def generate_content(self, *, model: str, contents, config):
+            self.step += 1
+            if self.step == 1:
+                return SimpleNamespace(
+                    candidates=[SimpleNamespace(content=SimpleNamespace(role="model", parts=[]))],
+                    function_calls=[
+                        SimpleNamespace(id="n1", name="query_logs", args={"limit": 10}),
+                        SimpleNamespace(id="n2", name="list_repo_files", args={}),
+                        SimpleNamespace(id="n3", name="get_file_revision", args={"file_path": "server/src/math.mjs"}),
+                        SimpleNamespace(id="n4", name="read_repo_file", args={"file_path": "server/src/math.mjs", "start_line": 1, "end_line": 20}),
+                    ],
+                    usage_metadata=SimpleNamespace(total_token_count=80),
+                )
+            head_sha = ""
+            eids: list[str] = []
+            for item in contents:
+                for p in getattr(item, "parts", None) or []:
+                    fr = getattr(p, "function_response", None)
+                    if not fr:
+                        continue
+                    resp = getattr(fr, "response", None) or {}
+                    if fr.name == "get_file_revision":
+                        head_sha = str(resp.get("data", {}).get("head_revision", ""))
+                    for it in resp.get("items", []):
+                        if isinstance(it, dict) and it.get("evidence_id"):
+                            eids.append(it["evidence_id"])
+                    if isinstance(resp.get("data"), dict) and resp["data"].get("file_path"):
+                        eids.append(f"REPO:{resp['data']['file_path']}")
+            return SimpleNamespace(
+                candidates=[SimpleNamespace(content=SimpleNamespace(role="model", parts=[]))],
+                function_calls=[
+                    SimpleNamespace(
+                        id="n5",
+                        name="propose_code_patch",
+                        args={
+                            "file_path": "server/src/math.mjs",
+                            "field_path": "source_snippet",
+                            "expected_current_value": "return a - b;",
+                            "proposed_value": "return a + b;",
+                            "expected_revision": head_sha,
+                            "evidence_ids": eids[:4],
+                            "rationale": "Fix sum() arithmetic in server/src/math.mjs.",
+                            "symptom_service": "server/src/math.mjs",
+                            "mechanism": "JS_TEST_FAIL",
+                            "object_kind": "SourceModule",
+                            "object_name": "server/src/math.mjs",
+                        },
+                    )
+                ],
+                usage_metadata=SimpleNamespace(total_token_count=90),
+            )
+
+    monkeypatch.setenv("CHA_BAGAN_SANDBOX_DIR", str(tmp_path / "sim_repos"))
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("SMTP_HOST", raising=False)
+    app = create_app(
+        f"sqlite:///{(tmp_path / 'node_ws.db').as_posix()}",
+        seed=False,
+        gemini_client=SimpleNamespace(models=FakeJsModels()),
+        autonomous=False,
+    )
+    client = TestClient(app)
+    client.post("/api/v1/autonomous/config", json={"enabled": False})
+
+    scan_res = client.post("/api/v1/repos/scan", json={"repo_path_or_url": str(node_repo), "autonomy": "L3"}).json()["data"]
+    assert scan_res["healthy"] is False
+    assert "failed" in scan_res["scan"]["node_test_status"]
+    inc = scan_res["incident"]
+    assert inc["status"] == "AWAITING_APPROVAL"
+
+    client.post(f"/api/v1/incidents/{inc['id']}/approvals", json={"decision": "approve", "actor": "js-lead"})
+    app.state.orchestrator.run_once(emit_baseline=False, force_inject=False, skip_simulator=True)
+    detail = client.get(f"/api/v1/incidents/{inc['id']}").json()["data"]
+    assert detail["status"] == "VERIFYING"
+    assert detail["verification"]["recovered"] is True
+    assert SandboxRepoManager().scan_repository_issues(scan_res["run_id"])["healthy"] is True
