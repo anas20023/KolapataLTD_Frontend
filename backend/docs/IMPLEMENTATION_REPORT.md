@@ -100,3 +100,57 @@
   - **`R`** (`SEV-1`, `ESCALATED`): `fault-replay` (`llm-faults.json`) rejected by output/tool/budget guardrails (`cause=None`).
 - **Remaining Mandatory Scenarios (`E, H, J, K, L, M, N, O, P`) Coverage**:
   - Covered by deterministic unit/fixture tests across `test_scenarios_a_to_h.py`, `test_p3_agent_and_i_to_r.py`, `test_r9_r10.py`, and `test_r11_r12_r14.py` (`E` single-pod `SEV-2`, `H` failed verification escalation, `J` delayed pool exhaustion, `K` non-Git feature_flag/k8s_audit, `L` mesh exoneration, `M` metastable retry storm, `N` gray latency, `O` alert storm, `P` sparse telemetry abstention), while `SUPPORTED_AUTONOMOUS_SCENARIOS` schedules the 9 core scenarios by default (`A–R` all loadable via manual/custom trigger).
+
+## Git-Backed Code-Aware Autonomous Remediation (L0–L3)
+Added an isolated per-simulation Git-backed target infrastructure repository and 3-stage sandbox validation pipeline so the autonomous agent inspects actual manifest/service code, proposes structured patches, validates candidates before merge, executes real local Git remediation under L0–L3 authorization, and triggers telemetry directly from the deployed revision.
+
+### Changed & Added Backend Files
+- `backend/target_repo/` — clean tracked baseline infrastructure repo (`manifests/destinationrules/{ledger-service,kyc-service,fx-rates-service}.yaml`, `manifests/envoyfilters/gateway-local-ratelimit.yaml`, `manifests/virtualservices/{payments-to-ledger,payments-to-settlement}.yaml`, executable mesh workload evaluator `services/mesh_runtime.py`, and trusted invariant suite `tests/test_mesh_invariants.py`).
+- `backend/src/cha_bagan/domain/code_patch.py` — framework-independent patch proposal schema (`CodePatchProposal`), strict repo-relative path validation (`normalize_repo_relative_path`, `validate_patch_scope`), YAML/JSON dot-path traversal (`read_structured_field`, `set_structured_field`), and manifest semantic bounds (`validate_manifest_semantics`).
+- `backend/src/cha_bagan/adapters/repo_sandbox.py` — `SandboxRepoManager` managing per-run `.sim_repos/<run_id>/deployed` repos, fault injection commits, candidate validation clones (`candidates/cand-*`), 3-stage validation (structural, pytest invariants in isolated subprocess, behavioral workload replay), local `--no-ff` merge (`remediation_mode="local_git_merge"`), pre-deploy stale SHA & value-drift checks, and rollback.
+- `backend/src/cha_bagan/domain/guardrails.py` & `backend/src/cha_bagan/adapters/tool_dispatcher.py` — extended Gemini tool registry and sandboxed dispatcher with `list_repo_files`, `read_repo_file`, `search_repository`, `get_commit_diff`, `get_file_revision`, and `propose_code_patch`.
+- `backend/src/cha_bagan/adapters/reasoning.py` — updated `GeminiReasoningAdapter` and `DeterministicRulesReasoningAdapter` (with directional score tie-breaking by `committed_at` and same-commit sibling field aggregation) to inspect the run repository and submit 3-stage validated `propose_code_patch` proposals.
+- `backend/src/cha_bagan/adapters/{autonomous,simulation,api}.py` — provisioned per-run Git repos on scenario/creative fault injection, blocked invalid patches (`ESCALATED`) and forced human approval on `.py` source patches (`patch_kind="source"`), stored real unified diffs/SHAs/validation stages in `SagaStep.details`, and generated post-remediation telemetry directly via `evaluate_deployed_workload` (`evaluated_from_repo=True`).
+- `backend/.gitignore` — excluded `.sim_repos/`.
+- `backend/tests/{test_code_aware_remediation,test_autonomous_system}.py` — added vertical-slice Scenario A and adversarial L0–L3, security, isolation, conflict, and failed-recovery tests.
+
+### Observed Scenario A Vertical Slice Output & Unified Diff
+- **Command run** (`AutonomousOrchestrator` cycle under `L3` after aging fault commit past 30m):
+  - Remediation mode: `local_git_merge` (`fd503849 -> d6b87d67`)
+  - Validation Stage 1 (`structural`): `passed=true` — `manifests/destinationrules/ledger-service.yaml: structural schema valid (DestinationRule).`
+  - Validation Stage 2 (`invariant_tests`): `passed=true` — `3 passed in 0.05s`
+  - Validation Stage 3 (`behavioral_replay`): `passed=true` — `Deployed err=0.142 -> Candidate err=0.0002 (healthy=True).`
+  - Code-driven post-action observation: `edge_error_rate=0.0002`, `retry_ratio=0.001`, `evaluated_from_repo=true`, `cause_removed=true` -> incident reached `VERIFYING` with `recovered=true`.
+- **Actual Unified Git Diff stored in `SagaStep.details["unified_diff"]`**:
+```diff
+diff --git a/manifests/destinationrules/ledger-service.yaml b/manifests/destinationrules/ledger-service.yaml
+index a1a3b13..905ff57 100644
+--- a/manifests/destinationrules/ledger-service.yaml
++++ b/manifests/destinationrules/ledger-service.yaml
+@@ -8,9 +8,9 @@ spec:
+   trafficPolicy:
+     connectionPool:
+       tcp:
+-        maxConnections: 20
++        maxConnections: 200
+       http:
+-        http1MaxPendingRequests: 10
++        http1MaxPendingRequests: 1024
+   subsets:
+   - name: stable
+     labels:
+```
+
+### Verification Results (Latest Full Run)
+- `backend\.venv\Scripts\ruff.exe check src tests target_repo` → **`All checks passed!`** (`exit 0`)
+- `$env:DATABASE_URL="sqlite:///:memory:"; backend\.venv\Scripts\pytest.exe -v` → **`67 passed, 1 warning in 332.35s`** (`exit 0`, `0` failed, `0` skipped), verifying:
+  - Scenario A full Gemini + rules code-aware vertical slice (`test_scenario_a_full_code_aware_vertical_slice`).
+  - L0/L1 execution refusal, L2 approval enforcement, L3 automatic safe config merge, `<30m` recent human change hold, and mandatory human approval on `.py` source changes (`test_autonomy_levels_and_human_recency_on_git_patches`).
+  - Failed Stage 1/2/3 validation refusal, stale Git revision & expected-value mismatch rejection, path traversal refusal, protected path refusal (`tests/`, `guardrails.py`, `.env`, `..`), and concurrent multi-run repo isolation (`test_patch_security_validation_stale_rev_and_isolation`).
+  - Scenario G controller self-heal conflict (`ESCALATED`), Scenario Q prompt injection detection, duplicate execution idempotency (`1` Git commit / `2` records), and Scenario H failed post-patch recovery escalation (`ESCALATED`, `recovered=False`) (`test_controller_conflict_prompt_injection_duplicate_and_failed_recovery`).
+
+### Remaining Limitations
+- Application source patches targeting `services/*.py` intentionally remain gated behind human approval and require explicit candidate updates rather than free-form AST code synthesis or direct in-process Python execution.
+- Simulation remediation executes local Git branch merges (`remediation_mode="local_git_merge"`) inside `.sim_repos/<run_id>/deployed` and is kept explicitly distinct from live remote GitHub pull requests (`GIT_PR_REPO_URL`/`GIT_TOKEN`).
+- Behavioral replay and code-driven telemetry run against `target_repo/services/mesh_runtime.py` in isolated subprocesses rather than a live multi-node Kubernetes/Istio cluster.
+

@@ -7,16 +7,18 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-logger = logging.getLogger("cha_bagan.simulation")
-
 from cha_bagan.adapters.db import SqlAlchemyAuditStore
 from cha_bagan.adapters.fixture_loader import _parse_iso_utc, load_scenario_fixture
 from cha_bagan.adapters.live_telemetry import LiveTelemetryAdapter
+from cha_bagan.adapters.repo_sandbox import SandboxRepoManager
 from cha_bagan.domain.change_attribution import normalize_change_event
+from cha_bagan.domain.code_patch import CodePatchProposal
 from cha_bagan.domain.git_saga import SagaStep, plan_field_level_revert, run_git_remediation_saga
 from cha_bagan.domain.models import ConfigRevision, HistoryEvent, Incident, IncidentStatus, Severity
 from cha_bagan.domain.sli import ExclusionConfig, compute_sli_from_requests
 from cha_bagan.domain.telemetry_ingest import ingest_otlp_payload
+
+logger = logging.getLogger("cha_bagan.simulation")
 
 DEFAULT_FIXTURES_DIR = Path(__file__).resolve().parents[3] / "docs" / "problem-statement" / "fixtures"
 
@@ -341,6 +343,45 @@ def _replay_fixture_telemetry(
     )
 
 
+def _provision_run_git_repo(
+    store: SqlAlchemyAuditStore,
+    *,
+    run_id: str,
+    controller_state: dict[str, Any],
+    repo_manager: SandboxRepoManager | None = None,
+) -> dict[str, Any]:
+    """Initialize isolated per-run Git repo from target_repo and commit scenario fault changes."""
+    mgr = repo_manager or SandboxRepoManager()
+    revs = store.list_revisions(run_id=run_id, limit=25)
+    ordered = list(reversed(revs))
+    fault_commits: list[dict[str, Any]] = []
+    for rev in ordered:
+        fname = str(rev.field_name or "").strip()
+        if not fname or fname == "spec" or not rev.current_value:
+            continue
+        fault_commits.append(
+            {
+                "object_kind": rev.object_kind,
+                "object_name": rev.object_name,
+                "field_path": fname,
+                "new_value": rev.current_value,
+                "author": rev.author,
+                "message": rev.message,
+                "alias_sha": rev.commit_sha,
+            }
+        )
+    repo_info = mgr.init_run_repo(run_id, fault_commits=fault_commits)
+    env_state = dict(controller_state.get("env_state") or {})
+    workload = mgr.evaluate_deployed_workload(
+        run_id,
+        persistent_upstream_fault=bool(env_state.get("persistent_fault")),
+        metastable_retry_storm=bool(env_state.get("metastable_retry_storm")),
+    )
+    repo_info["deployed_workload"] = workload
+    controller_state["repo"] = repo_info
+    return repo_info
+
+
 def inject_fault_blueprint(
     store: SqlAlchemyAuditStore,
     *,
@@ -350,7 +391,7 @@ def inject_fault_blueprint(
     adapter_mode: str = "llm",
     fixtures_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Emit fault telemetry and revisions WITHOUT creating an incident or leaking expected answers."""
+    """Emit fault telemetry, revisions, and isolated Git repo WITHOUT creating an incident or leaking answers."""
     sid = scenario_id.upper()
     fixture_path = resolve_fixture_path(sid, fixtures_dir)
     raw = json.loads(fixture_path.read_text(encoding="utf-8"))
@@ -369,6 +410,7 @@ def inject_fault_blueprint(
     if sid in {"H", "M"}:
         controller_state["env_state"]["persistent_fault"] = sid == "H"
         controller_state["env_state"]["metastable_retry_storm"] = sid == "M"
+    _provision_run_git_repo(store, run_id=run_id, controller_state=controller_state)
 
     sim_run = store.create_simulation_run(
         run_id=run_id,
@@ -880,6 +922,7 @@ def inject_creative_fault_blueprint(
             "git_pr": None,
         },
     }
+    _provision_run_git_repo(store, run_id=run_id, controller_state=controller_state)
     sim_run = store.create_simulation_run(
         run_id=run_id,
         seed_incident_id=f"AUTO-CREATIVE-{mode.upper()}",
@@ -912,16 +955,20 @@ def apply_simulated_remediation(
     target: str,
     actor: str,
     now_utc: datetime | None = None,
+    code_patch: dict[str, Any] | None = None,
+    repo_manager: SandboxRepoManager | None = None,
 ) -> dict[str, Any]:
-    """Execute simulated Git PR workflow & state transition, then emit post-action telemetry."""
+    """Execute Git/PR remediation and derive post-action telemetry from deployed repository state."""
     ctrl_state = dict(sim_run.get("controller_state") or {})
     env_state = dict(ctrl_state.get("env_state") or {})
     self_heal = bool(ctrl_state.get("self_heal_active", False))
     raw_changes = list(ctrl_state.get("raw_changes") or [])
+    mgr = repo_manager or SandboxRepoManager()
 
     revs = store.list_revisions(run_id=sim_run["id"], limit=10)
     target_rev = revs[0] if revs else None
     pr_info: dict[str, Any] | None = None
+    git_deploy: dict[str, Any] | None = None
 
     if action in {"roll_back", "open_revert_pr"}:
         revert_plan = plan_field_level_revert(
@@ -946,6 +993,7 @@ def apply_simulated_remediation(
             "pr_id": f"PR-{uuid.uuid4().hex[:6]}",
             "branch": f"revert/{target.lower().replace('/', '-')}-{uuid.uuid4().hex[:4]}",
             "status": "merged" if saga_res.succeeded else "conflict_review",
+            "remediation_mode": "gitops_pr" if action == "open_revert_pr" else "local_git_merge",
             "safe_field_revert": revert_plan.safe_field_revert,
             "preserved_emergency_fields": revert_plan.preserved_emergency_fields,
             "completed_steps": saga_res.completed_steps,
@@ -953,12 +1001,102 @@ def apply_simulated_remediation(
             "conflict_reason": revert_plan.conflict_reason,
         }
 
-    # Simulated physical environment transition (never hardcoded expected scenario success)
+    # Auto-build field revert CodePatchProposal when action executes without explicit code_patch
+    if (
+        not code_patch
+        and action in {"roll_back", "open_revert_pr"}
+        and not (self_heal and action != "open_revert_pr")
+        and mgr.repo_exists(sim_run["id"])
+        and target_rev is not None
+    ):
+        from cha_bagan.adapters.repo_sandbox import resolve_manifest_rel_path
+
+        rel_auto = resolve_manifest_rel_path(
+            target_rev.object_kind, target_rev.object_name, mgr.list_repo_files(sim_run["id"])
+        )
+        if rel_auto and target_rev.field_name and target_rev.previous_value:
+            extra_revs = []
+            seen_flds = {target_rev.field_name}
+            for sr in revs[1:]:
+                if (
+                    sr.object_name.lower() == target_rev.object_name.lower()
+                    and sr.field_name
+                    and sr.field_name not in seen_flds
+                    and sr.previous_value
+                    and sr.current_value
+                    and sr.previous_value != "0"
+                ):
+                    seen_flds.add(sr.field_name)
+                    extra_revs.append(
+                        {
+                            "field_path": sr.field_name,
+                            "expected_current_value": sr.current_value,
+                            "proposed_value": sr.previous_value,
+                        }
+                    )
+            code_patch = {
+                "file_path": rel_auto,
+                "field_path": target_rev.field_name,
+                "expected_current_value": target_rev.current_value,
+                "proposed_value": target_rev.previous_value,
+                "expected_revision": mgr.head_revision(sim_run["id"]),
+                "evidence_ids": [],
+                "rationale": f"Revert {rel_auto} {target_rev.field_name}",
+                "additional_updates": extra_revs,
+            }
+
+    if not (self_heal and action != "open_revert_pr") and code_patch and mgr.repo_exists(sim_run["id"]):
+        patch_obj = CodePatchProposal(
+            file_path=str(code_patch.get("file_path", "")),
+            field_path=str(code_patch.get("field_path", "")),
+            expected_current_value=str(code_patch.get("expected_current_value", "")),
+            proposed_value=str(code_patch.get("proposed_value", "")),
+            expected_revision=str(code_patch.get("expected_revision", "")),
+            evidence_ids=list(code_patch.get("evidence_ids") or []),
+            rationale=str(code_patch.get("rationale", "Authorized code-aware patch")),
+            additional_updates=list(code_patch.get("additional_updates") or []),
+        )
+        git_deploy = mgr.deploy_validated_patch(sim_run["id"], patch_obj, actor=actor)
+        if pr_info is None:
+            pr_info = {
+                "pr_id": git_deploy["deployed_sha"][:7],
+                "branch": git_deploy["branch"],
+                "status": "merged",
+                "remediation_mode": "local_git_merge",
+            }
+        pr_info.update(
+            {
+                "remediation_mode": git_deploy["remediation_mode"],
+                "branch": git_deploy["branch"],
+                "deployed_sha": git_deploy["deployed_sha"],
+                "previous_sha": git_deploy["previous_sha"],
+                "unified_diff": git_deploy["unified_diff"],
+            }
+        )
+        repo_meta = dict(ctrl_state.get("repo") or {})
+        repo_meta["head_sha"] = git_deploy["deployed_sha"]
+        repo_meta["short_head_sha"] = git_deploy["deployed_sha"][:7]
+        ctrl_state["repo"] = repo_meta
+
+    evaluated_from_repo = False
     if self_heal and action != "open_revert_pr":
         live_reverted = False
         fault_active = True
         post_error = 0.12
         retry_ratio = 0.04
+    elif mgr.repo_exists(sim_run["id"]):
+        evaluated_from_repo = True
+        workload = mgr.evaluate_deployed_workload(
+            sim_run["id"],
+            persistent_upstream_fault=bool(env_state.get("persistent_fault")),
+            metastable_retry_storm=bool(env_state.get("metastable_retry_storm")),
+        )
+        fault_active = not bool(workload.get("healthy"))
+        post_error = float(workload.get("error_rate", 0.0003))
+        retry_ratio = float(workload.get("retry_ratio", 0.001))
+        live_reverted = bool(workload.get("healthy")) or bool(env_state.get("persistent_fault")) or bool(
+            env_state.get("metastable_retry_storm")
+        )
     elif env_state.get("persistent_fault"):
         live_reverted = True
         fault_active = True
@@ -1009,7 +1147,8 @@ def apply_simulated_remediation(
             "name": "edge_error_rate",
             "value": post_error,
             "retry_ratio": retry_ratio,
-            "cause_removed": live_reverted and not bool(env_state.get("persistent_fault")),
+            "evaluated_from_repo": evaluated_from_repo,
+            "cause_removed": live_reverted and not fault_active and not bool(env_state.get("persistent_fault")),
         },
         run_id=sim_run["id"],
         phase="post_action",
@@ -1111,6 +1250,7 @@ def start_simulation_run(
     if sid in {"H", "M"}:
         controller_state["env_state"]["persistent_fault"] = sid == "H"
         controller_state["env_state"]["metastable_retry_storm"] = sid == "M"
+    _provision_run_git_repo(store, run_id=run_id, controller_state=controller_state)
 
     sim_run = store.create_simulation_run(
         run_id=run_id,

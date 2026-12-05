@@ -1,0 +1,20 @@
+apiVersion: networking.istio.io/v1beta1
+kind: DestinationRule
+metadata:
+  name: ledger-service
+  service: ledger-service
+spec:
+  host: ledger-service.payments.svc.cluster.local
+  trafficPolicy:
+    connectionPool:
+      tcp:
+        maxConnections: 200
+      http:
+        http1MaxPendingRequests: 1024
+  subsets:
+    - name: stable
+      labels:
+        version: v41
+    - name: canary
+      labels:
+        version: v41

@@ -98,7 +98,9 @@ def _fake_gemini_client():
     return SimpleNamespace(models=FakeModels())
 
 
-def test_autonomous_end_to_end_pipeline_with_gemini_rag_and_no_leakage(tmp_path) -> None:
+def test_autonomous_end_to_end_pipeline_with_gemini_rag_and_no_leakage(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("CHA_BAGAN_SANDBOX_DIR", str(tmp_path / "sim_repos"))
+    monkeypatch.delenv("SMTP_HOST", raising=False)
     db_url = f"sqlite:///{(tmp_path / 'auto_e2e.db').as_posix()}"
     fake_client = _fake_gemini_client()
     app = create_app(db_url, seed=False, gemini_client=fake_client, autonomous=False)

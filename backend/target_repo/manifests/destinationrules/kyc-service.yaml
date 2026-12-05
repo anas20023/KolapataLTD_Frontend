@@ -1,0 +1,20 @@
+apiVersion: networking.istio.io/v1beta1
+kind: DestinationRule
+metadata:
+  name: kyc-service
+  service: kyc-service
+spec:
+  host: kyc-service.payments.svc.cluster.local
+  trafficPolicy:
+    connectionPool:
+      tcp:
+        maxConnections: 180
+      http:
+        http1MaxPendingRequests: 512
+  subsets:
+    - name: stable
+      labels:
+        version: v18
+    - name: canary
+      labels:
+        version: v18

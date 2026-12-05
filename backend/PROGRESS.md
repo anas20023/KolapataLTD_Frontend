@@ -16,6 +16,17 @@ All phases initially NOT STARTED.
 ## Session log
 Append date, changed paths, commands with exit codes, actual results and next phase. Do not mark PASS without a real run.
 
+### 2026-12-05 — Git-Backed Code-Aware Autonomous Remediation (L0–L3)
+- **Changed / added paths**:
+  - `backend/target_repo/` (clean baseline mesh manifests, `services/mesh_runtime.py`, trusted `tests/test_mesh_invariants.py`)
+  - `backend/src/cha_bagan/domain/{code_patch,guardrails}.py` (stdlib-only patch schema, path/scope guardrails, field-path helpers, expanded `ALLOWED_TOOLS`)
+  - `backend/src/cha_bagan/adapters/{repo_sandbox,tool_dispatcher,reasoning,autonomous,simulation,api}.py` (isolated `.sim_repos/<run_id>` clones, 6 repository tools, 3-stage sandbox validation, L0–L3 + source-patch human approval enforcement, `local_git_merge` Saga integration, code-driven post-remediation telemetry, rules-fallback commit-tie & directional scoring fix)
+  - `backend/.gitignore` (`.sim_repos/`)
+  - `backend/tests/{test_code_aware_remediation,test_autonomous_system}.py` & `backend/docs/IMPLEMENTATION_REPORT.md`
+- **Commands & results**:
+  - `backend\.venv\Scripts\ruff.exe check src tests target_repo` → exit 0 (`All checks passed!`)
+  - `$env:DATABASE_URL="sqlite:///:memory:"; backend\.venv\Scripts\pytest.exe -v` → exit 0 (`67 passed, 1 warning in 332.35s`)
+
 ### 2026-12-05 — Fix Cross-Run Telemetry Leakage, Distinct 9-Scenario Detection & Autonomous UI Sync
 - **Root causes fixed**:
   - `backend/src/cha_bagan/adapters/db.py`: `list_observations` and `list_revisions` previously used `or_(...run_id == run_id, ...is_(None))`, merging seeded Scenario A (`run_id=None`) telemetry and `DestinationRule/ledger-service` revisions into every autonomous simulation run (`B`, `C`, `D`, `F`, `G`, `I`, `Q`). Enforced strict `run_id` isolation (`== run_id` when specified, `is_(None)` when `""`).

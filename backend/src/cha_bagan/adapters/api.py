@@ -1201,18 +1201,26 @@ def create_app(
             transition_incident(inc, IncidentStatus.EXECUTING)
 
         act_id = f"ACT-{uuid.uuid4().hex[:6]}"
-        sim_transition = (
-            apply_simulated_remediation(
-                store,
-                sim,
-                action=body.action,
-                target=body.target,
-                actor=body.actor,
-                now_utc=now,
+        plan_acts = list(plan_row.get("actions") or []) if plan_row else []
+        code_patch = plan_acts[0].get("code_patch") if plan_acts and isinstance(plan_acts[0], dict) else None
+        try:
+            sim_transition = (
+                apply_simulated_remediation(
+                    store,
+                    sim,
+                    action=body.action,
+                    target=body.target,
+                    actor=body.actor,
+                    now_utc=now,
+                    code_patch=code_patch,
+                )
+                if sim is not None
+                else None
             )
-            if sim is not None
-            else None
-        )
+        except ValueError as exc:
+            raise AppApiError(ErrorCode.INVALID_STATE_TRANSITION, str(exc), status_code=409) from exc
+        git_pr = sim_transition.get("git_pr") if sim_transition else None
+        unified_diff = (git_pr or {}).get("unified_diff") or ((code_patch or {}).get("unified_diff"))
         with trace_stage("remediate.action", {"incident_id": incident_id, "action": body.action}):
             outcome = execute_idempotent_action(
                 incident_id=incident_id,
@@ -1226,7 +1234,8 @@ def create_app(
                     "target": body.target,
                     "status": "applied",
                     "digest": req_digest,
-                    "git_pr": sim_transition.get("git_pr") if sim_transition else None,
+                    "git_pr": git_pr,
+                    "unified_diff": unified_diff,
                 },
                 event_id=f"EVT-{uuid.uuid4().hex[:8]}",
             )
@@ -1243,7 +1252,12 @@ def create_app(
                     "idempotency_key": body.idempotency_key,
                     "target": body.target,
                     "digest": req_digest,
-                    "git_pr": sim_transition.get("git_pr") if sim_transition else None,
+                    "git_pr": git_pr,
+                    "remediation_mode": (git_pr or {}).get("remediation_mode", "local_git_merge"),
+                    "deployed_sha": (git_pr or {}).get("deployed_sha"),
+                    "previous_sha": (git_pr or {}).get("previous_sha"),
+                    "unified_diff": unified_diff,
+                    "validation": (code_patch or {}).get("validation"),
                 },
             }
         )
