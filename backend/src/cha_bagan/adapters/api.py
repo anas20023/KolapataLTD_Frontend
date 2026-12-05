@@ -40,11 +40,13 @@ from cha_bagan.adapters.reasoning import (
     FaultReplayReasoningAdapter,
     GeminiReasoningAdapter,
 )
+from cha_bagan.adapters.repo_sandbox import default_custom_repo_source
 from cha_bagan.adapters.seed import seed_from_fixtures
 from cha_bagan.adapters.simulation import (
     SCENARIO_CATALOG,
     apply_simulated_remediation,
     infer_scenario_from_seed,
+    scan_custom_repo_blueprint,
     start_simulation_run,
 )
 from cha_bagan.adapters.startup_checks import check_external_services
@@ -245,6 +247,13 @@ class AutonomousTickRequest(BaseModel):
     emit_baseline: bool = True
     force_inject: bool = False
     scenario_id: str | None = None
+
+
+class RepoScanRequest(BaseModel):
+    repo_path_or_url: str | None = None
+    branch: str | None = None
+    autonomy: AutonomyLevel | None = None
+    run_autonomous_cycle: bool = True
 
 
 class SloPatchRequest(BaseModel):
@@ -1072,7 +1081,17 @@ def create_app(
             raise AppApiError(ErrorCode.INCIDENT_NOT_FOUND, f"Unknown incident: {incident_id}", [{"entity": "incident", "id": incident_id}])
         target_plan_id = body.plan_id or body.approval_id
         plan = store.get_latest_plan(incident_id)
-        if plan is None or (target_plan_id and plan.id != target_plan_id):
+        if plan is None:
+            raise AppApiError(ErrorCode.APPROVAL_NOT_FOUND, f"No plan found for incident: {incident_id}", [{"incident_id": incident_id}])
+        if target_plan_id and plan.id != target_plan_id:
+            existing_row = store.get_plan_row(target_plan_id)
+            if existing_row and existing_row["incident_id"] == incident_id:
+                raise AppApiError(
+                    ErrorCode.INVALID_STATE_TRANSITION,
+                    f"Plan {target_plan_id} (v{existing_row['version']}) was superseded by {plan.id} (v{plan.version}).",
+                    [{"plan_id": target_plan_id, "latest_plan_id": plan.id}],
+                    status_code=409,
+                )
             raise AppApiError(ErrorCode.APPROVAL_NOT_FOUND, f"Unknown plan/approval: {target_plan_id}", [{"plan_id": target_plan_id}])
         if plan.approval_state == "ESCALATED":
             raise AppApiError(ErrorCode.POLICY_BLOCKED_CONFLICT, "Blocked controller conflict cannot be approved; use GitOps PR workflow.")
@@ -1191,18 +1210,26 @@ def create_app(
             transition_incident(inc, IncidentStatus.EXECUTING)
 
         act_id = f"ACT-{uuid.uuid4().hex[:6]}"
-        sim_transition = (
-            apply_simulated_remediation(
-                store,
-                sim,
-                action=body.action,
-                target=body.target,
-                actor=body.actor,
-                now_utc=now,
+        plan_acts = list(plan_row.get("actions") or []) if plan_row else []
+        code_patch = plan_acts[0].get("code_patch") if plan_acts and isinstance(plan_acts[0], dict) else None
+        try:
+            sim_transition = (
+                apply_simulated_remediation(
+                    store,
+                    sim,
+                    action=body.action,
+                    target=body.target,
+                    actor=body.actor,
+                    now_utc=now,
+                    code_patch=code_patch,
+                )
+                if sim is not None
+                else None
             )
-            if sim is not None
-            else None
-        )
+        except ValueError as exc:
+            raise AppApiError(ErrorCode.INVALID_STATE_TRANSITION, str(exc), status_code=409) from exc
+        git_pr = sim_transition.get("git_pr") if sim_transition else None
+        unified_diff = (git_pr or {}).get("unified_diff") or ((code_patch or {}).get("unified_diff"))
         with trace_stage("remediate.action", {"incident_id": incident_id, "action": body.action}):
             outcome = execute_idempotent_action(
                 incident_id=incident_id,
@@ -1216,7 +1243,8 @@ def create_app(
                     "target": body.target,
                     "status": "applied",
                     "digest": req_digest,
-                    "git_pr": sim_transition.get("git_pr") if sim_transition else None,
+                    "git_pr": git_pr,
+                    "unified_diff": unified_diff,
                 },
                 event_id=f"EVT-{uuid.uuid4().hex[:8]}",
             )
@@ -1233,7 +1261,12 @@ def create_app(
                     "idempotency_key": body.idempotency_key,
                     "target": body.target,
                     "digest": req_digest,
-                    "git_pr": sim_transition.get("git_pr") if sim_transition else None,
+                    "git_pr": git_pr,
+                    "remediation_mode": (git_pr or {}).get("remediation_mode", "local_git_merge"),
+                    "deployed_sha": (git_pr or {}).get("deployed_sha"),
+                    "previous_sha": (git_pr or {}).get("previous_sha"),
+                    "unified_diff": unified_diff,
+                    "validation": (code_patch or {}).get("validation"),
                 },
             }
         )
@@ -1405,13 +1438,45 @@ def create_app(
 
     @v1.get("/alerts", tags=["Platform"], response_model=ApiResponse[list[dict[str, Any]]], summary="Get the 3 mandatory 14B platform alerts")
     def get_alerts(
-        burn_1h: float = 0.7,
-        burn_5m: float = 0.7,
-        controller_reverted: bool = False,
+        burn_1h: float | None = None,
+        burn_5m: float | None = None,
+        controller_reverted: bool | None = None,
         request: Request = None,  # type: ignore[assignment]
     ) -> dict[str, Any]:
-        hb_age = store.get_worker_heartbeat_age_s()
-        alerts = evaluate_three_alerts(burn_1h=burn_1h, burn_5m=burn_5m, burn_threshold=14.4, worker_heartbeat_age_s=hb_age, worker_stall_threshold_s=60.0, controller_reverted=controller_reverted, now_iso=utc_now_iso())
+        slo_configs, obs_by_svc = store.get_slo_snapshot()
+        default_obj = float(_load_slo_yaml().get("slo", {}).get("default_objective", 0.999))
+        if obs_by_svc:
+            peak_burn = round(
+                max(
+                    obs["error_rate"] / max(1e-6, 1.0 - float(slo_configs.get(svc, {}).get("objective", default_obj)))
+                    for svc, obs in obs_by_svc.items()
+                ),
+                2,
+            )
+        else:
+            peak_burn = 0.2
+        eff_burn_1h = peak_burn if burn_1h is None else burn_1h
+        eff_burn_5m = peak_burn if burn_5m is None else burn_5m
+        if controller_reverted is None:
+            active_sims = store.list_simulations_by_status(["ACTIVE", "MONITORING"], limit=20)
+            eff_reverted = any(
+                bool((s.get("controller_state") or {}).get("self_heal_active"))
+                and bool(((s.get("controller_state") or {}).get("env_state") or {}).get("fault_active", True))
+                for s in active_sims
+            )
+        else:
+            eff_reverted = controller_reverted
+        raw_hb = store.get_worker_heartbeat_age_s()
+        hb_age = round(raw_hb, 1) if raw_hb is not None else None
+        alerts = evaluate_three_alerts(
+            burn_1h=eff_burn_1h,
+            burn_5m=eff_burn_5m,
+            burn_threshold=14.4,
+            worker_heartbeat_age_s=hb_age,
+            worker_stall_threshold_s=60.0,
+            controller_reverted=eff_reverted,
+            now_iso=utc_now_iso(),
+        )
         items = [{"id": a.id, "name": a.name, "severity": a.severity, "state": a.state, "condition": a.condition, "recovery_condition": a.recovery_condition, "window": a.window, "evidence_id": a.evidence_id, "fired_at": a.fired_at} for a in alerts]
         pag = PaginationMeta(page=1, page_size=len(items) or 1, total_items=len(items), total_pages=1, has_next=False, has_previous=False)
         return _ok(request, items, pagination=pag)
@@ -1784,6 +1849,55 @@ def create_app(
             scenario_id=req_b.scenario_id,
         )
         return _ok(request, res)
+
+    @v1.post(
+        "/repos/scan",
+        tags=["Platform"],
+        response_model=ApiResponse[dict[str, Any]],
+        responses={404: {"model": ApiErrorResponse}, 422: {"model": ApiErrorResponse}},
+        summary="Clone/copy a custom local or Git repository into an isolated sandbox, scan configs/lint/pytest, and run L0-L3 remediation",
+    )
+    def scan_custom_repository(body: RepoScanRequest | None = None, request: Request = None) -> dict[str, Any]:  # type: ignore[assignment]
+        req_b = body or RepoScanRequest()
+        source = (req_b.repo_path_or_url or "").strip() or (default_custom_repo_source() or "")
+        if not source:
+            raise AppApiError(
+                ErrorCode.VALIDATION_ERROR,
+                "Provide repo_path_or_url in request body or set TARGET_REPO_PATH in backend/.env.",
+            )
+        if req_b.autonomy is not None:
+            store.set_autonomy(req_b.autonomy, actor="repo-scan-api")
+        try:
+            scanned = scan_custom_repo_blueprint(store, source=source, branch=req_b.branch)
+        except FileNotFoundError as exc:
+            raise AppApiError(ErrorCode.RESOURCE_NOT_FOUND, str(exc), [{"source": source}]) from exc
+        except ValueError as exc:
+            raise AppApiError(ErrorCode.VALIDATION_ERROR, str(exc), [{"source": source}]) from exc
+
+        cycle_res = None
+        incident_dto = None
+        detected_ids: list[str] = []
+        if req_b.run_autonomous_cycle and not scanned["healthy"]:
+            cycle_res = orchestrator.run_once(emit_baseline=False, force_inject=False, skip_simulator=True)
+            detected_ids = list(cycle_res.get("detected_incidents") or [])
+            if detected_ids:
+                bundle = store.get_incident_bundle(detected_ids[0])
+                if bundle:
+                    incident_dto = _incident_detail_dto(bundle["incident"], store, bundle=bundle)
+
+        return _ok(
+            request,
+            {
+                "run_id": scanned["run_id"],
+                "source": source,
+                "healthy": scanned["healthy"],
+                "repo": scanned["repo"],
+                "scan": scanned["scan"],
+                "cycle": cycle_res,
+                "detected_incidents": detected_ids,
+                "incident": incident_dto,
+            },
+        )
 
     app.include_router(v1)
     return app

@@ -686,10 +686,16 @@ class SqlAlchemyAuditStore:
         with self._session_factory() as session:
             row = session.get(RemediationPlanRow, plan.id)
             if row is None:
+                max_ver = session.scalar(
+                    select(func.max(RemediationPlanRow.version)).where(
+                        RemediationPlanRow.incident_id == plan.incident_id
+                    )
+                )
+                effective_ver = max(version, (max_ver or 0) + 1) if max_ver is not None else version
                 row = RemediationPlanRow(
                     id=plan.id,
                     incident_id=plan.incident_id,
-                    version=version,
+                    version=effective_ver,
                     actions=plan.actions,
                     ladder_level=plan.ladder_level,
                     idempotency_class=plan.idempotency_class.value,
@@ -743,8 +749,17 @@ class SqlAlchemyAuditStore:
     def list_all_plans(self) -> list[dict[str, Any]]:
         with self._session_factory() as session:
             rows = session.scalars(
-                select(RemediationPlanRow).where(RemediationPlanRow.incident_id.in_(select(IncidentRow.id)))
+                select(RemediationPlanRow)
+                .where(RemediationPlanRow.incident_id.in_(select(IncidentRow.id)))
+                .order_by(RemediationPlanRow.version.desc())
             ).all()
+            seen_incs: set[str] = set()
+            latest_rows: list[RemediationPlanRow] = []
+            for r in rows:
+                if r.incident_id not in seen_incs:
+                    seen_incs.add(r.incident_id)
+                    latest_rows.append(r)
+            rows = latest_rows
             return [
                 {
                     "id": r.id,

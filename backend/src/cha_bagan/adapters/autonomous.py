@@ -240,6 +240,8 @@ class MonitoringWorker:
             )
             and excluded_canary > 0
         )
+        scan_metric = next((m["payload"] for m in metrics if m["payload"].get("name") == "repo_scan_findings"), None)
+        scan_count = int(float(scan_metric.get("value", 0))) if scan_metric else 0
         controller_drift = any(
             "argocd" in str(o.get("service", "")).lower()
             or "self-heal" in str(o["payload"].get("message", "")).lower()
@@ -311,7 +313,9 @@ class MonitoringWorker:
         if error_logs:
             signals.append(f"{len(error_logs)} error logs")
 
-        if controller_drift:
+        if scan_count > 0:
+            headline = f"Repository scan detected {scan_count} code/config issue(s)"
+        elif controller_drift:
             headline = "Controller self-heal drift & 503 UO anomaly"
         elif canary_only:
             headline = "Canary slice 503 regression (baseline healthy)"
@@ -619,6 +623,40 @@ class IncidentCommander:
         if inc.status == IncidentStatus.ATTRIBUTED:
             transition_incident(inc, IncidentStatus.PLANNING)
 
+        patch_meta = None
+        if cause.get("file_path") and cause.get("field_path"):
+            patch_meta = {
+                "file_path": cause.get("file_path"),
+                "field_path": cause.get("field_path"),
+                "expected_current_value": cause.get("expected_current_value"),
+                "proposed_value": cause.get("proposed_value"),
+                "expected_revision": cause.get("expected_revision"),
+                "additional_updates": cause.get("additional_updates") or [],
+                "unified_diff": cause.get("unified_diff", ""),
+                "validation": cause.get("validation"),
+                "patch_kind": cause.get("patch_kind", "config"),
+            }
+            val_report = cause.get("validation") or {}
+            if val_report and not val_report.get("passed"):
+                plan = RemediationPlan(
+                    id=f"PLAN-{uuid.uuid4().hex[:6]}",
+                    incident_id=inc.id,
+                    actions=[{"action": action_name, "target": target, "ladder_level": ladder.value, "code_patch": patch_meta}],
+                    ladder_level=ladder.value,
+                    idempotency_class=IdempotencyClass.IDEMPOTENT,
+                    reversibility="reversible",
+                    blast_radius=inc.blast_radius,
+                    requires_approval=True,
+                    approval_state="ESCALATED",
+                )
+                reason = f"Candidate patch validation failed: {val_report.get('reason', 'validation rejected')}."
+                self.store.save_plan(plan, rationale=reason)
+                transition_incident(inc, IncidentStatus.ESCALATED)
+                self.store.save_incident(inc)
+                self.store.append_history(HistoryEvent(f"EVT-{uuid.uuid4().hex[:8]}", inc.id, "incident_escalated", "patch-validator", datetime.now(UTC), reason))
+                self.store.enqueue_outbox(f"evt_{uuid.uuid4().hex[:12]}", "incident.escalated", {"incident_id": inc.id, "severity": inc.severity.value, "summary": reason})
+                return {"plan_id": plan.id, "approval_state": "ESCALATED", "incident_status": inc.status.value}
+
         safety = evaluate_safety_chain(
             SafetyContext(
                 now_utc=now_clock,
@@ -632,31 +670,38 @@ class IncidentCommander:
                 human_approved=False,
             )
         )
+        source_patch_hold = patch_meta is not None and patch_meta.get("patch_kind") == "source"
+        req_approval = (not safety.allowed) or source_patch_hold
+        eff_state = "ESCALATED" if safety.escalate else ("PENDING" if req_approval else "AUTO_APPROVED")
+        rationale_txt = "Source-code modification requires explicit human approval." if (source_patch_hold and safety.allowed) else safety.reason
+        action_entry: dict[str, Any] = {"action": action_name, "target": target, "ladder_level": ladder.value}
+        if patch_meta is not None:
+            action_entry["code_patch"] = patch_meta
         plan = RemediationPlan(
             id=f"PLAN-{uuid.uuid4().hex[:6]}",
             incident_id=inc.id,
-            actions=[{"action": action_name, "target": target, "ladder_level": ladder.value}],
+            actions=[action_entry],
             ladder_level=ladder.value,
             idempotency_class=IdempotencyClass.IDEMPOTENT,
             reversibility="reversible",
             blast_radius=inc.blast_radius,
-            requires_approval=(not safety.allowed),
-            approval_state="ESCALATED" if safety.escalate else ("PENDING" if not safety.allowed else "AUTO_APPROVED"),
+            requires_approval=req_approval,
+            approval_state=eff_state,
         )
-        self.store.save_plan(plan, rationale=safety.reason)
+        self.store.save_plan(plan, rationale=rationale_txt)
         if safety.escalate:
             transition_incident(inc, IncidentStatus.ESCALATED)
-            self.store.append_history(HistoryEvent(f"EVT-{uuid.uuid4().hex[:8]}", inc.id, "incident_escalated", "safety-chain", datetime.now(UTC), safety.reason))
+            self.store.append_history(HistoryEvent(f"EVT-{uuid.uuid4().hex[:8]}", inc.id, "incident_escalated", "safety-chain", datetime.now(UTC), rationale_txt))
             self.store.enqueue_outbox(
                 f"evt_{uuid.uuid4().hex[:12]}",
                 "incident.escalated",
-                {"incident_id": inc.id, "severity": inc.severity.value, "summary": safety.reason},
+                {"incident_id": inc.id, "severity": inc.severity.value, "summary": rationale_txt},
             )
             if sim:
                 self.store.update_simulation_state(sim["id"], status="COMPLETED")
-        elif safety.requires_approval:
+        elif req_approval:
             transition_incident(inc, IncidentStatus.AWAITING_APPROVAL)
-            self.store.append_history(HistoryEvent(f"EVT-{uuid.uuid4().hex[:8]}", inc.id, "approval_requested", "safety-chain", datetime.now(UTC), safety.reason))
+            self.store.append_history(HistoryEvent(f"EVT-{uuid.uuid4().hex[:8]}", inc.id, "approval_requested", "safety-chain", datetime.now(UTC), rationale_txt))
             self.store.enqueue_outbox(f"evt_{uuid.uuid4().hex[:12]}", "approval.requested", {"incident_id": inc.id, "plan_id": plan.id})
         else:
             transition_incident(inc, IncidentStatus.EXECUTING)
@@ -690,18 +735,36 @@ class IncidentCommander:
         sim = self.store.get_simulation_run_for_incident(inc.id)
         digest = compute_action_digest(plan.actions, plan.ladder_level)
         act_id = f"ACT-{uuid.uuid4().hex[:6]}"
-        sim_res = (
-            apply_simulated_remediation(
-                self.store,
-                sim,
-                action=action_name,
-                target=target,
-                actor="autonomous-commander",
-                now_utc=now,
+        code_patch = act.get("code_patch") if isinstance(act, dict) else None
+        try:
+            sim_res = (
+                apply_simulated_remediation(
+                    self.store,
+                    sim,
+                    action=action_name,
+                    target=target,
+                    actor="autonomous-commander",
+                    now_utc=now,
+                    code_patch=code_patch,
+                )
+                if sim is not None
+                else None
             )
-            if sim is not None
-            else None
-        )
+        except ValueError as exc:
+            transition_incident(inc, IncidentStatus.ESCALATED)
+            self.store.save_incident(inc)
+            self.store.append_history(
+                HistoryEvent(f"EVT-{uuid.uuid4().hex[:8]}", inc.id, "incident_escalated", "revalidation-guard", now, str(exc))
+            )
+            self.store.enqueue_outbox(
+                f"evt_{uuid.uuid4().hex[:12]}",
+                "incident.escalated",
+                {"incident_id": inc.id, "severity": inc.severity.value, "summary": str(exc)},
+            )
+            return {"skipped": True, "reason": str(exc), "incident_status": inc.status.value}
+
+        git_pr = sim_res.get("git_pr") if sim_res else None
+        unified_diff = (git_pr or {}).get("unified_diff") or ((code_patch or {}).get("unified_diff"))
         outcome = execute_idempotent_action(
             incident_id=inc.id,
             idempotency_key=idem_key,
@@ -714,7 +777,8 @@ class IncidentCommander:
                 "target": target,
                 "status": "applied",
                 "digest": digest,
-                "git_pr": sim_res.get("git_pr") if sim_res else None,
+                "git_pr": git_pr,
+                "unified_diff": unified_diff,
             },
             event_id=f"EVT-{uuid.uuid4().hex[:8]}",
         )
@@ -727,7 +791,17 @@ class IncidentCommander:
                 "step_order": 1,
                 "action": action_name,
                 "status": "COMPLETED",
-                "details": {"idempotency_key": idem_key, "target": target, "digest": digest, "git_pr": sim_res.get("git_pr") if sim_res else None},
+                "details": {
+                    "idempotency_key": idem_key,
+                    "target": target,
+                    "digest": digest,
+                    "git_pr": git_pr,
+                    "remediation_mode": (git_pr or {}).get("remediation_mode", "local_git_merge"),
+                    "deployed_sha": (git_pr or {}).get("deployed_sha"),
+                    "previous_sha": (git_pr or {}).get("previous_sha"),
+                    "unified_diff": unified_diff,
+                    "validation": (code_patch or {}).get("validation"),
+                },
             }
         )
         self.store.append_history(outcome.history_event)
@@ -909,16 +983,21 @@ class AutonomousOrchestrator:
         emit_baseline: bool = True,
         force_inject: bool = False,
         scenario_id: str | None = None,
+        skip_simulator: bool = False,
     ) -> dict[str, Any]:
         with self.lock, trace_stage("autonomous.cycle"):
             self.store.record_worker_heartbeat("worker-1")
             self.store.record_worker_heartbeat("simulation-worker")
             self.store.record_worker_heartbeat("monitoring-worker")
 
-            sim_out = self.simulator.step(
-                emit_baseline=emit_baseline,
-                force_inject=force_inject,
-                scenario_id=scenario_id,
+            sim_out = (
+                {"sim_clock_utc": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"), "baseline_count": 0, "post_action_ticks": [], "injected_run_id": None}
+                if skip_simulator
+                else self.simulator.step(
+                    emit_baseline=emit_baseline,
+                    force_inject=force_inject,
+                    scenario_id=scenario_id,
+                )
             )
             detected = self.monitor.scan_and_detect()
             cmd_out = self.commander.process_cycle()

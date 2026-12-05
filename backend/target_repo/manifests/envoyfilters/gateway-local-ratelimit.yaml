@@ -1,0 +1,13 @@
+apiVersion: networking.istio.io/v1alpha3
+kind: EnvoyFilter
+metadata:
+  name: gateway-local-ratelimit
+  service: gateway-edge
+spec:
+  workloadSelector:
+    labels:
+      app: gateway-edge
+  token_bucket:
+    max_tokens: 150
+    tokens_per_fill: 150
+    fill_interval: 1s

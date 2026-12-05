@@ -1,128 +1,150 @@
-# CHA-BAGAN OPS AI — Backend
+# CHA-BAGAN OPS AI — Backend Setup & Run Guide
 
-> Agentic SRE & Service-Mesh Incident Commander (AI Builders Hackathon 2026 Grand Finale). Implements requirements **R1–R17** and Scenarios **A–R** using a strict hexagonal architecture (`src/cha_bagan/{domain,ports,adapters}`). All timestamps are stored in UTC; safety, guardrails, and authorization live deterministically in Python code outside the LLM.
-
-> [!NOTE]
-> **Implementation Status (`P0–P4 Complete` → `P5 Audit & Upgrade Planned`)**:
-> Core domain logic (`16` modules), hosted PostgreSQL + Alembic, fixture coverage (`A–R` in unit/in-process suites, `50 passed`), and `OutboxWorker`/HAProxy configs are implemented. Read [METHODOLOGY_AUDIT.md](docs/METHODOLOGY_AUDIT.md) for the exact gap analysis before starting **P5** (adding `google-genai` native function calling, Hybrid RAG, `simulation_runs` isolation with zero answer leakage, PostgreSQL-backed control state, live telemetry adapters, and aligning `/api/v1` with `frontend/src/types/api.ts`).
+FastAPI + SQLAlchemy + Alembic backend implementing autonomous fault simulation, continuous telemetry monitoring, native Gemini tool calling with Hybrid RAG, deterministic safety guardrails, GitOps PR remediation sagas, and selective OquMail SMTP alerting.
 
 ---
 
-## 1. Architecture & Repository Layout
+## 1. Directory Structure
 
 ```text
 backend/
-  pyproject.toml                  # Dependencies, ruff & pytest config
-  alembic.ini & alembic/versions/ # 0001_initial_schema.py, 0002_worker_heartbeats.py (+ P5 0003 planned)
-  config/slo.yaml                 # SLO objective (0.999), exclusions, 4-tier burn ladder, guardrails
-  knowledge/                      # (P5) Curated non-leaky SRE docs for Hybrid RAG
+  requirements.txt                # Runtime & dev dependencies
+  pyproject.toml                  # Package metadata, ruff & pytest settings
+  alembic.ini & alembic/versions/ # Migrations 0001_initial_schema -> 0005_autonomous_config
+  config/
+    agent.yaml                    # Bounded agent budgets & tool policies
+    slo.yaml                      # Service list, 0.999 objective & 4-tier burn thresholds
+  knowledge/01..04.md             # Non-leaky SRE runbooks for Hybrid RAG
+  target_repo/                    # Git-backed Kolapata Pay manifests, runtime evaluator & invariant tests
   src/cha_bagan/
-    domain/                       # 16 framework-free Python modules (enforced by test_architecture.py)
-      models.py                   # Core DTOs & enums (IncidentStatus, Severity, AutonomyLevel, etc.)
-      sli.py                      # R1: Request/series SLI, 3 exclusions, counterfactuals, paired windows
-      attribution.py              # R2: UO/UC/UT/UH/RL failure-mode classification & evidence attribution
-      blast_radius.py             # R3: Reverse dependency blast radius, retry amplification, severity
-      safety.py                   # R4: Ordered recovery ladder & 8-guard safety chain
-      lifecycle.py                # R5-R6: State machine, scoped idempotency, verification-gated closure
-      telemetry_ingest.py         # R7: OTLP semconv normalization, dedup, collector-gap detection
-      slo_72h.py                  # R8: 72h counter resets/gaps, Occurrences vs Timeslices, OpenSLO export
-      correlate.py                # R9: QueryBudget correlation across metrics/logs/traces
-      change_attribution.py       # R10: 4-source causal attribution (Git, GitOps, K8s audit, feature flags)
-      git_saga.py                 # R11: Field-level CAS revert PR planning, ArgoCD/Flux checks, Saga
-      verification.py             # R12: Cause-removed vs symptom-resolved & metastable retry-storm handling
-      observability.py            # R13: Dead-man switch & 3 platform alerts
-      learning.py                 # R14: Operator correction reuse, calibration metrics, PIR generation
-      guardrails.py               # R15-R16: Input, tool, output, policy & repetition/budget guardrails
-      agent_loop.py               # R15-R16: Bounded agent loop, trajectory log, L0-L3 & kill switch
-    ports/
-      driven.py & driving.py      # Protocol/ABC interfaces (AuditStore, Reasoning, IncidentCommand, etc.)
+    domain/                       # 17 framework-free domain modules (including code_patch.py)
+    ports/                        # Driven/driving interfaces
     adapters/
-      api.py & api_schemas.py     # FastAPI `/api/v1/*` with unified `{success, data, meta, error}` envelope & CORSMiddleware
-      db.py                       # Hosted PostgreSQL SQLAlchemy store (`DATABASE_URL` in `.env`)
-      seed.py                     # Scenario A (`INC-001`) + 900 demo incidents seeder (P5 adds raw run telemetry)
-      fixture_loader.py           # Loader for `docs/problem-statement/fixtures/`
-      in_memory.py                # Deterministic in-memory store for isolated unit/scenario tests
-      startup_checks.py           # Pre-start dependency verification (PostgreSQL & configured URLs)
-      telemetry_meta.py           # OpenTelemetry SDK `trace_stage` spans & counters
-      worker.py                   # Separate outbox processor (`OutboxWorker`) with DB heartbeats
-      reasoning.py                # DeterministicRules, FaultReplay, and LLM adapter (P5 upgrades to google-genai)
-  infra/
-    haproxy.cfg & compose.yaml    # HAProxy (:8080) -> api-1 (:8001) + api-2 (:8002) + worker
-  tests/                          # 16 test files covering architecture, R1-R17, Scenarios A-R, API
-  docs/
-    METHODOLOGY_AUDIT.md          # Complete codebase vs Gemini/RAG/Frontend specification audit
-    adr/                          # 6 Architecture Decision Records (`0001`–`0006`)
-    c4/c4-diagrams.md             # C4 Level 1 (Context) & Level 2 (Container) Mermaid diagrams
-    evidence.md                   # Requirement (R1-R17) & Scenario (A-R) traceability matrix
-    API_RESPONSE_ARCHITECTURE.md  # API contract documentation & P5 frontend-compatibility note
-    postman/cha-bagan-ops-ai.postman_collection.json
+      api.py & api_schemas.py     # FastAPI /api/v1/* + /health/* + /metrics + /repos/scan
+      autonomous.py               # SimulationWorker, MonitoringWorker, IncidentCommander, Orchestrator
+      simulation.py               # Official fixtures (A-R), creative mesh & custom repo scan runner
+      repo_sandbox.py             # Isolated per-run Git clones, 3-stage validator & Python/TS/YAML scanner
+      reasoning.py                # GeminiReasoningAdapter (google-genai) + DeterministicRules fallback
+      tool_dispatcher.py          # 20 server-bound typed tools (incl. repo inspection & propose_code_patch)
+      rag.py                      # Hybrid BM25 + hashed vector knowledge index
+      email_service.py            # Custom-font HTML SMTP alert service
+      db.py                       # PostgreSQL / SQLAlchemy audit store
+      worker.py                   # Standalone OutboxWorker & loop runner
 ```
 
 ---
 
-## 2. Environment Variables (Placeholders Only — Never Commit Secrets)
+## 2. Prerequisites
 
-Configure inside `backend/.env`:
+- **Python** `3.12+` (verified on `3.13.14`) and **Git**
+- **Node.js & npm** (optional; required when scanning TypeScript/JavaScript repositories via `/api/v1/repos/scan`)
+- **PostgreSQL** database URL (e.g., Prisma Postgres or local PostgreSQL)
+- **Gemini API key** (`GEMINI_API_KEY`) for LLM reasoning (automatically falls back to `DeterministicRulesReasoningAdapter` if absent or rate-limited)
+- **OquMail / SMTP credentials** (optional, required for sending incident emails)
+
+---
+
+## 3. Environment Configuration (`backend/.env`)
+
+Create `backend/.env` from `backend/.env.example`:
 
 ```dotenv
-# Required: Hosted PostgreSQL connection string
-DATABASE_URL=
+# Required: PostgreSQL connection string
+DATABASE_URL="postgresql://USER:PASSWORD@HOST:5432/DATABASE?sslmode=require"
 
-# P5 Target: Gemini native function calling + adapter modes
-GEMINI_API_KEY=
-GEMINI_MODEL=
-REASONING_ADAPTER=llm          # llm | rules | fault
-TELEMETRY_ADAPTER=fixture      # fixture | live
-DEFAULT_AUTONOMY=L1            # L0 | L1 | L2 | L3
+# Gemini AI Reasoning
+GEMINI_API_KEY="your-gemini-api-key"
+GEMINI_MODEL="gemini-3.5-flash-lite"
+REASONING_ADAPTER=llm
+TELEMETRY_ADAPTER=fixture
+DEFAULT_AUTONOMY=L3
 KILL_SWITCH=false
-ALLOWED_ORIGINS=http://localhost:3000
+ALLOWED_ORIGINS=http://localhost:3000,http://127.0.0.1:3000
+
+# Autonomous Loop & Code-Aware Sandbox
+AUTONOMOUS_ENABLED=true
+AUTONOMOUS_POLL_SECONDS=5
+SIMULATOR_MODE=sequential
+SIMULATOR_INTERVAL_SECONDS=60
+AUTO_SEED_ON_STARTUP=false
+CHA_BAGAN_SANDBOX_DIR=
+TARGET_REPO_PATH=https://github.com/alifjobaer12/Doctor_Tracker
+
+# SMTP Email Alerts (OquMail API-key relay uses port 2587 + username "apikey")
+SMTP_HOST=mail.oqumail.com
+SMTP_PORT=2587
+SMTP_USERNAME=apikey
+SMTP_PASSWORD="your-oqumail-api-key"
+SMTP_FROM=your-sender@domain.com
+SMTP_USE_TLS=true
+SMTP_USE_SSL=false
+ALERT_EMAIL_TO=oncall@domain.com
 ```
 
-*(Note: legacy P3 code in `adapters/reasoning.py` currently reads `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL`, which P5 replaces with `google-genai` using `GEMINI_API_KEY` and `GEMINI_MODEL`.)*
+> Emails are sent **only** for critical (`SEV-1`) incidents, plans requiring user approval (`approval.requested`), and unusual activities/escalations (`unusual.activity`, `incident.escalated`).
 
 ---
 
-## 3. Quickstart (Current Verified Commands)
+## 4. Installation & Database Migration
 
-Run commands from `backend/`:
-
+### Windows (PowerShell)
 ```powershell
-# 1. Create & activate virtual environment (Python 3.12+; verified on 3.14.6)
+cd backend
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-pip install -e ".[dev]"
-
-# 2. Apply / verify database migrations & seed demo data
+pip install -r requirements.txt
+pip install -e . --no-deps
 alembic upgrade head
-python -m cha_bagan.adapters.seed
-
-# 3. Run linter and full test suite
-ruff check src tests
-pytest tests -v
-
-# 4. Start API server & background worker (separate terminals)
-uvicorn cha_bagan.adapters.api:app --host 0.0.0.0 --port 8000
-python -m cha_bagan.adapters.worker
 ```
 
-### Multi-Replica Local Stack (Docker Compose + HAProxy)
-From `backend/`:
+### Linux / macOS / Git Bash
 ```bash
-docker compose -f infra/compose.yaml up -d --build
-# Exposes HAProxy round-robin gateway on http://localhost:8080 (checks GET /health/ready)
+cd backend
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+pip install -e . --no-deps
+alembic upgrade head
+```
+
+*(Note: Manual fixture seeding is disabled by default (`AUTO_SEED_ON_STARTUP=false`); the autonomous simulator creates incidents directly from scenarios.)*
+
+---
+
+## 5. Running the Backend Server
+
+### Windows (PowerShell)
+```powershell
+cd backend
+.\.venv\Scripts\uvicorn.exe cha_bagan.adapters.api:app --host 0.0.0.0 --port 8000 --reload
+```
+
+### Linux / macOS / Git Bash
+```bash
+cd backend
+.venv/bin/uvicorn cha_bagan.adapters.api:app --host 0.0.0.0 --port 8000 --reload
+```
+
+- **API Docs (Swagger UI)**: `http://localhost:8000/docs`
+- **Health Check**: `GET http://localhost:8000/health/ready`
+- **Autonomous Status / Trigger**: `GET /api/v1/autonomous/status`, `POST /api/v1/autonomous/tick`
+- **Custom Repository Scan (`L0`–`L3`)**: `POST /api/v1/repos/scan` (clones `TARGET_REPO_PATH` or request `repo_path_or_url` into an isolated `.sim_repos/` sandbox, scans YAML/JSON configs, Python `ruff`/`pytest`, and Node/TS `tsc`/`eslint`/workspace tests, validates candidate patches in 3 stages, auto-merges validated config patches at `L3`, and holds `.py`/`.ts`/`.js` source fixes for human approval)
+- **SMTP Test**: `POST /api/v1/controls/smtp/test`
+
+Optional standalone background worker process (if running decoupled from API lifespan):
+```powershell
+.\.venv\Scripts\python.exe -m cha_bagan.adapters.worker
 ```
 
 ---
 
-## 4. Architecture Decisions, Audit, Diagrams & Evidence
+## 6. Running Linter & Tests
 
-- **Audit**: [Backend Methodology Audit (`METHODOLOGY_AUDIT.md`)](docs/METHODOLOGY_AUDIT.md)
-- **ADRs (`docs/adr/`)**:
-  1. [ADR-0001: Hexagonal Architecture Boundary](docs/adr/0001-hexagonal-architecture-boundary.md)
-  2. [ADR-0002: Telemetry Normalization & Paired-Window SLO Semantics](docs/adr/0002-telemetry-and-slo-semantics.md)
-  3. [ADR-0003: Hosted PostgreSQL Persistence, Outbox & Idempotency](docs/adr/0003-event-persistence-and-idempotency.md)
-  4. [ADR-0004: GitOps Conflict Avoidance & Verification Saga](docs/adr/0004-gitops-conflict-avoidance-and-saga.md)
-  5. [ADR-0005: Bounded Agent & Deterministic Guardrails Outside the Model](docs/adr/0005-guardrails-outside-model.md)
-  6. [ADR-0006: Native Gemini Function Calling, Hybrid RAG, Simulation Isolation & Frontend Contract Alignment](docs/adr/0006-gemini-native-tools-hybrid-rag-and-simulation-isolation.md)
-- **Diagrams**: [C4 Context & Container Diagrams](docs/c4/c4-diagrams.md)
-- **Verification Matrix**: [Requirement & Scenario Evidence (`R1–R17`, `A–R`)](docs/evidence.md)
+Use an in-memory SQLite URL so tests do not mutate your hosted PostgreSQL data:
+
+```powershell
+cd backend
+$env:DATABASE_URL="sqlite:///:memory:"
+.\.venv\Scripts\ruff.exe check src tests target_repo
+.\.venv\Scripts\pytest.exe -v
+```

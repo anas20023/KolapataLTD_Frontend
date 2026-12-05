@@ -1,0 +1,16 @@
+apiVersion: networking.istio.io/v1beta1
+kind: VirtualService
+metadata:
+  name: payments-to-settlement
+  service: settlement-service
+spec:
+  hosts:
+    - settlement-service
+  http:
+    - route:
+        - destination:
+            host: settlement-service
+      timeout: 2000ms
+      retries:
+        attempts: 0
+        perTryTimeout: 600ms

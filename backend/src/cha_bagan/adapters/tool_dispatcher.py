@@ -6,6 +6,8 @@ from typing import Any
 
 from cha_bagan.adapters.db import SqlAlchemyAuditStore
 from cha_bagan.adapters.rag import HybridKnowledgeIndex
+from cha_bagan.adapters.repo_sandbox import SandboxRepoManager
+from cha_bagan.domain.code_patch import CodePatchProposal
 
 KNOWN_SERVICES = frozenset(
     {
@@ -42,10 +44,15 @@ READ_TOOL_NAMES = frozenset(
         "get_controller_state",
         "get_slo_status",
         "search_knowledge",
+        "list_repo_files",
+        "read_repo_file",
+        "search_repository",
+        "get_commit_diff",
+        "get_file_revision",
     }
 )
 
-PROPOSAL_TOOL_NAMES = frozenset({"propose_attribution", "propose_plan", "ask_operator"})
+PROPOSAL_TOOL_NAMES = frozenset({"propose_attribution", "propose_plan", "propose_code_patch", "ask_operator"})
 ALL_TOOL_NAMES = READ_TOOL_NAMES | PROPOSAL_TOOL_NAMES
 
 TOOL_DECLARATION_SPECS: list[dict[str, Any]] = [
@@ -139,6 +146,95 @@ TOOL_DECLARATION_SPECS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "list_repo_files",
+        "description": "List files inside the isolated deployed Git repository for the current run.",
+        "parameters_json_schema": {
+            "type": "object",
+            "properties": {"subdir": {"type": "string", "description": "Optional relative subdirectory"}},
+        },
+    },
+    {
+        "name": "read_repo_file",
+        "description": "Read bounded lines of a YAML manifest or source file inside the deployed sandbox repo.",
+        "parameters_json_schema": {
+            "type": "object",
+            "properties": {
+                "file_path": {"type": "string"},
+                "start_line": {"type": "integer", "minimum": 1},
+                "end_line": {"type": "integer", "minimum": 1},
+            },
+            "required": ["file_path"],
+        },
+    },
+    {
+        "name": "search_repository",
+        "description": "Search code and YAML manifests inside the deployed sandbox repository.",
+        "parameters_json_schema": {
+            "type": "object",
+            "properties": {"query": {"type": "string"}, "max_hits": {"type": "integer", "minimum": 1, "maximum": 40}},
+            "required": ["query"],
+        },
+    },
+    {
+        "name": "get_commit_diff",
+        "description": "Inspect the git diff for a specific commit SHA in the deployed sandbox repository.",
+        "parameters_json_schema": {
+            "type": "object",
+            "properties": {"sha": {"type": "string"}},
+            "required": ["sha"],
+        },
+    },
+    {
+        "name": "get_file_revision",
+        "description": "Inspect Git commit history and current HEAD SHA for a specific repository file.",
+        "parameters_json_schema": {
+            "type": "object",
+            "properties": {"file_path": {"type": "string"}},
+            "required": ["file_path"],
+        },
+    },
+    {
+        "name": "propose_code_patch",
+        "description": "Propose a structured field-level fix against a verified repository file and Git revision; validated in an isolated candidate clone before review/execution.",
+        "parameters_json_schema": {
+            "type": "object",
+            "properties": {
+                "file_path": {"type": "string"},
+                "field_path": {"type": "string"},
+                "expected_current_value": {"type": "string"},
+                "proposed_value": {"type": "string"},
+                "expected_revision": {"type": "string"},
+                "evidence_ids": {"type": "array", "items": {"type": "string"}},
+                "rationale": {"type": "string"},
+                "symptom_service": {"type": "string"},
+                "mechanism": {"type": "string"},
+                "object_kind": {"type": "string"},
+                "object_name": {"type": "string"},
+                "additional_updates": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "field_path": {"type": "string"},
+                            "expected_current_value": {"type": "string"},
+                            "proposed_value": {"type": "string"},
+                        },
+                        "required": ["field_path", "expected_current_value", "proposed_value"],
+                    },
+                },
+            },
+            "required": [
+                "file_path",
+                "field_path",
+                "expected_current_value",
+                "proposed_value",
+                "expected_revision",
+                "evidence_ids",
+                "rationale",
+            ],
+        },
+    },
+    {
         "name": "propose_attribution",
         "description": "Submit evidence-backed root cause attribution proposal or needs_review abstention.",
         "parameters_json_schema": {
@@ -203,6 +299,7 @@ class ToolDispatcher:
         sim_clock_utc: datetime | None = None,
         phase: str = "pre_action",
         rag_index: HybridKnowledgeIndex | None = None,
+        repo_manager: SandboxRepoManager | None = None,
         max_output_bytes: int = 16384,
     ) -> None:
         self.store = store
@@ -211,6 +308,7 @@ class ToolDispatcher:
         self.sim_clock_utc = sim_clock_utc
         self.phase = phase
         self.rag_index = rag_index or HybridKnowledgeIndex()
+        self.repo_manager = repo_manager or SandboxRepoManager()
         self.max_output_bytes = max_output_bytes
         self.seen_evidence_ids: set[str] = set()
         self.seen_rag_chunks: set[str] = set()
@@ -332,6 +430,97 @@ class ToolDispatcher:
             for ch in chunks:
                 self.seen_rag_chunks.add(ch["chunk_id"])
             res = {"chunks": chunks}
+        elif tool_name in {"list_repo_files", "read_repo_file", "search_repository", "get_commit_diff", "get_file_revision"}:
+            if not self.run_id or not self.repo_manager.repo_exists(self.run_id):
+                return {"ok": False, "error": "No isolated Git repository attached to this incident run."}
+            try:
+                if tool_name == "list_repo_files":
+                    files = self.repo_manager.list_repo_files(self.run_id, subdir=clean_args.get("subdir") or None)
+                    for fp in files:
+                        self.seen_evidence_ids.add(f"REPO:{fp}")
+                    res = {"files": files, "head_revision": self.repo_manager.head_revision(self.run_id)}
+                elif tool_name == "read_repo_file":
+                    fp = str(clean_args.get("file_path", ""))
+                    res = self.repo_manager.read_repo_file(
+                        self.run_id,
+                        fp,
+                        start_line=int(clean_args.get("start_line", 1)),
+                        end_line=int(clean_args.get("end_line", 150)),
+                    )
+                    self.seen_evidence_ids.add(f"REPO:{res['file_path']}")
+                    self.seen_evidence_ids.add(res["revision"])
+                elif tool_name == "search_repository":
+                    hits = self.repo_manager.search_repository(
+                        self.run_id,
+                        str(clean_args.get("query", "")),
+                        max_hits=int(clean_args.get("max_hits", 20)),
+                    )
+                    for h in hits:
+                        self.seen_evidence_ids.add(f"REPO:{h['file_path']}")
+                    res = {"hits": hits}
+                elif tool_name == "get_commit_diff":
+                    sha = str(clean_args.get("sha", ""))
+                    res = self.repo_manager.get_commit_diff(self.run_id, sha)
+                    self.seen_evidence_ids.add(res["sha"])
+                else:
+                    fp = str(clean_args.get("file_path", ""))
+                    res = self.repo_manager.get_file_revision(self.run_id, fp)
+                    self.seen_evidence_ids.add(f"REPO:{res['file_path']}")
+                    self.seen_evidence_ids.add(res["head_revision"])
+                    for c in res.get("commits", []):
+                        self.seen_evidence_ids.add(c["sha"])
+                        self.seen_evidence_ids.add(c["short_sha"])
+            except (ValueError, FileNotFoundError) as exc:
+                return {"ok": False, "error": str(exc)}
+        elif tool_name == "propose_code_patch":
+            sup = list(clean_args.get("evidence_ids") or [])
+            known_ids = self.seen_evidence_ids | self.seen_rag_chunks
+            unknown = [eid for eid in sup if eid not in known_ids]
+            if sup and unknown:
+                return {"ok": False, "error": f"Cited unknown or unretrieved evidence IDs: {unknown}"}
+            if not self.run_id or not self.repo_manager.repo_exists(self.run_id):
+                return {"ok": False, "error": "No isolated Git repository attached to validate candidate patch."}
+            patch_obj = CodePatchProposal(
+                file_path=str(clean_args.get("file_path", "")),
+                field_path=str(clean_args.get("field_path", "")),
+                expected_current_value=str(clean_args.get("expected_current_value", "")),
+                proposed_value=str(clean_args.get("proposed_value", "")),
+                expected_revision=str(clean_args.get("expected_revision", "")),
+                evidence_ids=sup,
+                rationale=str(clean_args.get("rationale", "")),
+                additional_updates=list(clean_args.get("additional_updates") or []),
+            )
+            # Candidate validation verifies structural + invariant + behavioral improvement of the patch itself;
+            # post-deployment verification evaluates live runtime conditions (including persistent/metastable faults).
+            val = self.repo_manager.validate_candidate_patch(
+                self.run_id,
+                patch_obj,
+                persistent_upstream_fault=False,
+                metastable_retry_storm=False,
+            )
+            merged_proposal = {
+                **clean_args,
+                "disposition": "propose" if val.get("passed") else "needs_review",
+                "patch_kind": val.get("patch_kind", "config"),
+                "validation": val,
+                "unified_diff": val.get("unified_diff", ""),
+                "summary": clean_args.get("rationale") or val.get("reason", ""),
+                "object_kind": clean_args.get("object_kind") or "Manifest",
+                "object_name": clean_args.get("object_name") or clean_args.get("file_path"),
+                "field": val.get("resolved_field_path") or clean_args.get("field_path"),
+                "previous_value": clean_args.get("expected_current_value"),
+                "current_value": clean_args.get("proposed_value"),
+                "change_id": clean_args.get("expected_revision"),
+                "support_ids": sup,
+            }
+            if not val.get("passed"):
+                return {
+                    "ok": False,
+                    "error": val.get("reason", "Candidate patch failed sandbox validation."),
+                    "validation": val,
+                    "proposal": merged_proposal,
+                }
+            return {"ok": True, "proposal": merged_proposal, "validation": val, "terminal": True}
         else:
             # Proposal tools validate cited evidence IDs (and retrieved RAG chunks) before accepting
             sup = list(clean_args.get("support_ids") or clean_args.get("evidence_ids") or [])
