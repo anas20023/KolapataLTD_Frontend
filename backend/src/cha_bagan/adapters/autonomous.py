@@ -240,6 +240,8 @@ class MonitoringWorker:
             )
             and excluded_canary > 0
         )
+        scan_metric = next((m["payload"] for m in metrics if m["payload"].get("name") == "repo_scan_findings"), None)
+        scan_count = int(float(scan_metric.get("value", 0))) if scan_metric else 0
         controller_drift = any(
             "argocd" in str(o.get("service", "")).lower()
             or "self-heal" in str(o["payload"].get("message", "")).lower()
@@ -311,7 +313,9 @@ class MonitoringWorker:
         if error_logs:
             signals.append(f"{len(error_logs)} error logs")
 
-        if controller_drift:
+        if scan_count > 0:
+            headline = f"Repository scan detected {scan_count} code/config issue(s)"
+        elif controller_drift:
             headline = "Controller self-heal drift & 503 UO anomaly"
         elif canary_only:
             headline = "Canary slice 503 regression (baseline healthy)"
@@ -979,16 +983,21 @@ class AutonomousOrchestrator:
         emit_baseline: bool = True,
         force_inject: bool = False,
         scenario_id: str | None = None,
+        skip_simulator: bool = False,
     ) -> dict[str, Any]:
         with self.lock, trace_stage("autonomous.cycle"):
             self.store.record_worker_heartbeat("worker-1")
             self.store.record_worker_heartbeat("simulation-worker")
             self.store.record_worker_heartbeat("monitoring-worker")
 
-            sim_out = self.simulator.step(
-                emit_baseline=emit_baseline,
-                force_inject=force_inject,
-                scenario_id=scenario_id,
+            sim_out = (
+                {"sim_clock_utc": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"), "baseline_count": 0, "post_action_ticks": [], "injected_run_id": None}
+                if skip_simulator
+                else self.simulator.step(
+                    emit_baseline=emit_baseline,
+                    force_inject=force_inject,
+                    scenario_id=scenario_id,
+                )
             )
             detected = self.monitor.scan_and_detect()
             cmd_out = self.commander.process_cycle()

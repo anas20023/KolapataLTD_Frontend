@@ -154,3 +154,14 @@ index a1a3b13..905ff57 100644
 - Simulation remediation executes local Git branch merges (`remediation_mode="local_git_merge"`) inside `.sim_repos/<run_id>/deployed` and is kept explicitly distinct from live remote GitHub pull requests (`GIT_PR_REPO_URL`/`GIT_TOKEN`).
 - Behavioral replay and code-driven telemetry run against `target_repo/services/mesh_runtime.py` in isolated subprocesses rather than a live multi-node Kubernetes/Istio cluster.
 
+## Custom External Repository Scanning & L0–L3 Remediation
+Added isolated scanning and remediation for external local directories or Git URLs via `TARGET_REPO_PATH` and `POST /api/v1/repos/scan`:
+- **Safe Isolation (`repo_sandbox.py`)**: `SandboxRepoManager.init_custom_repo` copies/clones the target repository into `.sim_repos/<run_id>/deployed` without modifying the original repo, and blocks mounting CHA-BAGAN's own `backend/` directory.
+- **Config, Lint & Test Scanning (`scan_repository_issues`)**: Parses YAML/JSON configs, checks Python AST syntax + `ruff` (isolated error/bug rules `E4,E7,E9,F,B` unless the target repo provides its own config), and runs `pytest` inside a subprocess. Zero findings mark the run `COMPLETED` (`healthy=True`); real findings emit scan metrics/logs triggering `MonitoringWorker`.
+- **Policy Enforcement (`code_patch.py`, `autonomous.py`, `reasoning.py`)**:
+  - Validated YAML/JSON config fixes auto-execute via `local_git_merge` at `L3` (and follow `L0`/`L1`/`L2` holds/approvals), followed by a live `pytest`/config re-scan for verification.
+  - Python `.py` source fixes (`apply_bounded_source_snippet` validated via AST + `ruff` + `pytest` in candidate clone) **always set `requires_human_approval=True`** and pause at `AWAITING_APPROVAL` even under `L3`.
+- **Latest Verification (`exit 0`)**:
+  - `backend\.venv\Scripts\ruff.exe check src tests target_repo` → **`All checks passed!`** (`exit 0`)
+  - `$env:DATABASE_URL="sqlite:///:memory:"; backend\.venv\Scripts\pytest.exe -v` → **`70 passed, 1 warning in 370.63s`** (`0` failed, `0` skipped, adding `tests/test_custom_repo_scan.py`).
+

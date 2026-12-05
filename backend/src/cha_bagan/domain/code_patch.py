@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import copy
 import re
 from dataclasses import dataclass, field
@@ -70,7 +71,7 @@ def normalize_repo_relative_path(raw_path: str) -> str | None:
     return "/".join(parts)
 
 
-def validate_patch_scope(raw_path: str) -> PatchScopeVerdict:
+def validate_patch_scope(raw_path: str, *, repo_mode: str = "target_repo") -> PatchScopeVerdict:
     """Enforce strict allowlists blocking tests, guardrails, policies, secrets, and backend code."""
     rel = normalize_repo_relative_path(raw_path)
     if rel is None:
@@ -82,7 +83,45 @@ def validate_patch_scope(raw_path: str) -> PatchScopeVerdict:
         )
 
     lowered = rel.lower()
-    if lowered.startswith(PROTECTED_PATH_PREFIXES) or any(tok in lowered for tok in PROTECTED_PATH_TOKENS):
+    if any(tok in lowered for tok in PROTECTED_PATH_TOKENS):
+        return PatchScopeVerdict(
+            allowed=False,
+            patch_kind="blocked",
+            requires_human_approval=True,
+            reason=f"Modification of protected path '{rel}' is forbidden by security guardrails.",
+        )
+
+    if repo_mode == "custom":
+        custom_blocked_prefixes = ("tests/", "test/", ".git/", ".github/", ".env", ".venv/", "venv/", "cha_bagan/")
+        if lowered.startswith(custom_blocked_prefixes) or "/tests/" in lowered or "/test/" in lowered or lowered.endswith(".lock"):
+            return PatchScopeVerdict(
+                allowed=False,
+                patch_kind="blocked",
+                requires_human_approval=True,
+                reason=f"Modification of protected path '{rel}' is forbidden by security guardrails.",
+            )
+        if lowered.endswith((".yaml", ".yml", ".json")) and not lowered.endswith("-lock.json"):
+            return PatchScopeVerdict(
+                allowed=True,
+                patch_kind="config",
+                requires_human_approval=False,
+                reason=f"Custom repository config '{rel}' eligible under policy checks.",
+            )
+        if lowered.endswith(".py"):
+            return PatchScopeVerdict(
+                allowed=True,
+                patch_kind="source",
+                requires_human_approval=True,
+                reason=f"Custom Python source change '{rel}' requires mandatory human approval.",
+            )
+        return PatchScopeVerdict(
+            allowed=False,
+            patch_kind="blocked",
+            requires_human_approval=True,
+            reason=f"Unsupported file type '{rel}' for custom repository remediation.",
+        )
+
+    if lowered.startswith(PROTECTED_PATH_PREFIXES):
         return PatchScopeVerdict(
             allowed=False,
             patch_kind="blocked",
@@ -112,6 +151,23 @@ def validate_patch_scope(raw_path: str) -> PatchScopeVerdict:
         requires_human_approval=True,
         reason=f"Path '{rel}' is outside allowlisted 'manifests/' or 'services/' directories.",
     )
+
+
+def apply_bounded_source_snippet(source_text: str, expected_snippet: str, proposed_snippet: str) -> str:
+    """Replace one unique snippet in a Python file and verify AST syntax validity."""
+    if not expected_snippet or not expected_snippet.strip():
+        raise ValueError("expected_current_value snippet must be non-empty for source patches.")
+    count = source_text.count(expected_snippet)
+    if count != 1:
+        raise ValueError(
+            f"Expected unique snippet match (found {count}); provide a unique contextual snippet."
+        )
+    updated = source_text.replace(expected_snippet, proposed_snippet, 1)
+    try:
+        ast.parse(updated)
+    except SyntaxError as exc:
+        raise ValueError(f"Proposed Python patch introduces a syntax error: {exc.msg} (line {exc.lineno}).") from exc
+    return updated
 
 
 def _split_field_path(field_path: str) -> list[str]:
@@ -218,13 +274,19 @@ def set_structured_field(doc: Any, field_path: str, new_raw_value: str) -> tuple
     return updated, old_val, coerced
 
 
-def validate_manifest_semantics(doc: Any, rel_path: str) -> StructuralCheckResult:
-    """Validate structural schema and safe operational invariants for manifest files."""
+def validate_manifest_semantics(
+    doc: Any, rel_path: str, *, repo_mode: str = "target_repo"
+) -> StructuralCheckResult:
+    """Validate structural schema and safe operational invariants for config/manifest files."""
     if not isinstance(doc, dict):
-        return StructuralCheckResult(False, f"{rel_path}: root YAML object must be a mapping.")
+        return StructuralCheckResult(False, f"{rel_path}: root YAML/JSON object must be a mapping.")
     kind = str(doc.get("kind", ""))
     metadata = doc.get("metadata")
     spec = doc.get("spec")
+    if repo_mode == "custom" and not (kind and isinstance(metadata, dict) and isinstance(spec, dict)):
+        return StructuralCheckResult(
+            True, f"{rel_path}: valid generic structured config mapping ({len(doc)} top-level keys).", parsed_value=doc
+        )
     if not kind or not isinstance(metadata, dict) or not isinstance(spec, dict):
         return StructuralCheckResult(False, f"{rel_path}: missing required 'kind', 'metadata', or 'spec' block.")
 

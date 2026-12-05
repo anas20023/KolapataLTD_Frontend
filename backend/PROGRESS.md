@@ -16,6 +16,16 @@ All phases initially NOT STARTED.
 ## Session log
 Append date, changed paths, commands with exit codes, actual results and next phase. Do not mark PASS without a real run.
 
+### 2026-12-05 — Custom Repository Scanning (`POST /api/v1/repos/scan`, `TARGET_REPO_PATH`) & Bounded L0–L3 Fixes
+- **Changed / added paths**:
+  - `backend/src/cha_bagan/domain/code_patch.py` (`repo_mode="custom"` allowlist + `apply_bounded_source_snippet` AST validator; protected paths `tests/`, `.env`, `.git`, guardrails remain blocked)
+  - `backend/src/cha_bagan/adapters/repo_sandbox.py` (`TARGET_REPO_PATH` / `default_custom_repo_source`, isolated local/Git URL clone `init_custom_repo`, real YAML/JSON + syntax/`ruff` + `pytest` scanner `scan_repository_issues`, candidate source snippet validation with mandatory `requires_human_approval=True`)
+  - `backend/src/cha_bagan/adapters/{simulation,autonomous,reasoning,api}.py` (`scan_custom_repo_blueprint`, `POST /api/v1/repos/scan`, `skip_simulator` option on `run_once`, post-action repo re-scan verification)
+  - `backend/.env.example` (`TARGET_REPO_PATH=`) & `backend/tests/test_custom_repo_scan.py` (healthy repo, L0–L3 YAML config remediation, Python bug human-approval gating + recovery, caller repo preservation & self-mount rejection)
+- **Commands & results**:
+  - `backend\.venv\Scripts\ruff.exe check src tests target_repo` → exit 0 (`All checks passed!`)
+  - `$env:DATABASE_URL="sqlite:///:memory:"; backend\.venv\Scripts\pytest.exe -v` → exit 0 (`70 passed, 1 warning in 370.63s`)
+
 ### 2026-12-05 — Git-Backed Code-Aware Autonomous Remediation (L0–L3)
 - **Changed / added paths**:
   - `backend/target_repo/` (clean baseline mesh manifests, `services/mesh_runtime.py`, trusted `tests/test_mesh_invariants.py`)

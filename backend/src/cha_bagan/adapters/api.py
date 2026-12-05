@@ -40,11 +40,13 @@ from cha_bagan.adapters.reasoning import (
     FaultReplayReasoningAdapter,
     GeminiReasoningAdapter,
 )
+from cha_bagan.adapters.repo_sandbox import default_custom_repo_source
 from cha_bagan.adapters.seed import seed_from_fixtures
 from cha_bagan.adapters.simulation import (
     SCENARIO_CATALOG,
     apply_simulated_remediation,
     infer_scenario_from_seed,
+    scan_custom_repo_blueprint,
     start_simulation_run,
 )
 from cha_bagan.adapters.startup_checks import check_external_services
@@ -245,6 +247,13 @@ class AutonomousTickRequest(BaseModel):
     emit_baseline: bool = True
     force_inject: bool = False
     scenario_id: str | None = None
+
+
+class RepoScanRequest(BaseModel):
+    repo_path_or_url: str | None = None
+    branch: str | None = None
+    autonomy: AutonomyLevel | None = None
+    run_autonomous_cycle: bool = True
 
 
 class SloPatchRequest(BaseModel):
@@ -1840,6 +1849,55 @@ def create_app(
             scenario_id=req_b.scenario_id,
         )
         return _ok(request, res)
+
+    @v1.post(
+        "/repos/scan",
+        tags=["Platform"],
+        response_model=ApiResponse[dict[str, Any]],
+        responses={404: {"model": ApiErrorResponse}, 422: {"model": ApiErrorResponse}},
+        summary="Clone/copy a custom local or Git repository into an isolated sandbox, scan configs/lint/pytest, and run L0-L3 remediation",
+    )
+    def scan_custom_repository(body: RepoScanRequest | None = None, request: Request = None) -> dict[str, Any]:  # type: ignore[assignment]
+        req_b = body or RepoScanRequest()
+        source = (req_b.repo_path_or_url or "").strip() or (default_custom_repo_source() or "")
+        if not source:
+            raise AppApiError(
+                ErrorCode.VALIDATION_ERROR,
+                "Provide repo_path_or_url in request body or set TARGET_REPO_PATH in backend/.env.",
+            )
+        if req_b.autonomy is not None:
+            store.set_autonomy(req_b.autonomy, actor="repo-scan-api")
+        try:
+            scanned = scan_custom_repo_blueprint(store, source=source, branch=req_b.branch)
+        except FileNotFoundError as exc:
+            raise AppApiError(ErrorCode.RESOURCE_NOT_FOUND, str(exc), [{"source": source}]) from exc
+        except ValueError as exc:
+            raise AppApiError(ErrorCode.VALIDATION_ERROR, str(exc), [{"source": source}]) from exc
+
+        cycle_res = None
+        incident_dto = None
+        detected_ids: list[str] = []
+        if req_b.run_autonomous_cycle and not scanned["healthy"]:
+            cycle_res = orchestrator.run_once(emit_baseline=False, force_inject=False, skip_simulator=True)
+            detected_ids = list(cycle_res.get("detected_incidents") or [])
+            if detected_ids:
+                bundle = store.get_incident_bundle(detected_ids[0])
+                if bundle:
+                    incident_dto = _incident_detail_dto(bundle["incident"], store, bundle=bundle)
+
+        return _ok(
+            request,
+            {
+                "run_id": scanned["run_id"],
+                "source": source,
+                "healthy": scanned["healthy"],
+                "repo": scanned["repo"],
+                "scan": scanned["scan"],
+                "cycle": cycle_res,
+                "detected_incidents": detected_ids,
+                "incident": incident_dto,
+            },
+        )
 
     app.include_router(v1)
     return app

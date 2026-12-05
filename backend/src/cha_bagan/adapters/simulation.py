@@ -1004,6 +1004,7 @@ def apply_simulated_remediation(
     # Auto-build field revert CodePatchProposal when action executes without explicit code_patch
     if (
         not code_patch
+        and ctrl_state.get("repo_mode") != "custom"
         and action in {"roll_back", "open_revert_pr"}
         and not (self_heal and action != "open_revert_pr")
         and mgr.repo_exists(sim_run["id"])
@@ -1084,6 +1085,14 @@ def apply_simulated_remediation(
         fault_active = True
         post_error = 0.12
         retry_ratio = 0.04
+    elif ctrl_state.get("repo_mode") == "custom" and mgr.repo_exists(sim_run["id"]):
+        evaluated_from_repo = True
+        post_scan = mgr.scan_repository_issues(sim_run["id"])
+        ctrl_state["scan"] = post_scan
+        fault_active = not bool(post_scan["healthy"])
+        post_error = 0.0 if post_scan["healthy"] else round(min(0.5, 0.05 * int(post_scan["finding_count"])), 4)
+        retry_ratio = 0.0
+        live_reverted = True
     elif mgr.repo_exists(sim_run["id"]):
         evaluated_from_repo = True
         workload = mgr.evaluate_deployed_workload(
@@ -1288,3 +1297,128 @@ def start_simulation_run(
         )
     )
     return {"simulation_run": sim_run, "incident_id": inc_id}
+
+
+def scan_custom_repo_blueprint(
+    store: SqlAlchemyAuditStore,
+    *,
+    source: str,
+    branch: str | None = None,
+    now_utc: datetime | None = None,
+) -> dict[str, Any]:
+    """Clone an external repo into an isolated sandbox, scan configs/lint/pytest, and record real findings."""
+    now = now_utc or datetime.now(UTC)
+    run_id = f"RUN-SCAN-{uuid.uuid4().hex[:8]}"
+    mgr = SandboxRepoManager()
+    repo_info = mgr.init_custom_repo(run_id, source, branch=branch)
+    scan = mgr.scan_repository_issues(run_id)
+
+    ctrl_state: dict[str, Any] = {
+        "repo_mode": "custom",
+        "repo": repo_info,
+        "scan": scan,
+        "self_heal_active": False,
+        "in_sync_window": False,
+        "env_state": {"fault_active": not scan["healthy"], "custom_repo": True},
+    }
+    sim_run = store.create_simulation_run(
+        run_id=run_id,
+        seed_incident_id="CUSTOM-SCAN",
+        incident_id="",
+        scenario_ref="CUSTOM_SCAN",
+        sim_clock_utc=now,
+        adapter_mode="custom_repo",
+        controller_state=ctrl_state,
+    )
+    store.update_simulation_state(run_id, status="COMPLETED" if scan["healthy"] else "MONITORING")
+
+    store.save_observation(
+        f"{run_id}:MET-SCAN-COUNT",
+        "metric",
+        "custom-repo",
+        now,
+        {
+            "evidence_id": "MET-SCAN-COUNT",
+            "name": "repo_scan_findings",
+            "value": float(scan["finding_count"]),
+            "scanned_configs": scan["scanned_configs"],
+            "scanned_python_files": scan["scanned_python_files"],
+            "pytest_status": scan["pytest_status"],
+            "source": source,
+        },
+        run_id=run_id,
+        phase="pre_action",
+    )
+
+    findings = list(scan.get("findings") or [])
+    for idx, f in enumerate(findings[:20], start=1):
+        eid = f"LOG-SCAN-{idx:02d}"
+        store.save_observation(
+            f"{run_id}:{eid}",
+            "log",
+            f.get("file_path") or "custom-repo",
+            now,
+            {
+                "evidence_id": eid,
+                "level": "ERROR",
+                "source": "repo_scan",
+                "kind": f.get("kind"),
+                "file_path": f.get("file_path"),
+                "line": f.get("line", 1),
+                "code": f.get("code"),
+                "message": f.get("message", ""),
+                "output": (f.get("output") or "")[:1500],
+            },
+            run_id=run_id,
+            phase="pre_action",
+        )
+
+    if findings:
+        err_rate = round(min(0.5, 0.05 * len(findings)), 4)
+        store.save_observation(
+            f"{run_id}:SLI-SUMMARY",
+            "metric",
+            "custom-repo",
+            now,
+            {
+                "evidence_id": "SLI-SUMMARY",
+                "name": "sli_window_summary",
+                "value": err_rate,
+                "burn_rate": round(err_rate / 0.001, 2),
+                "excluded_canary": 0,
+                "excluded_rl": 0,
+                "excluded_retries": 0,
+            },
+            run_id=run_id,
+            phase="pre_action",
+        )
+        primary = next((f for f in findings if f.get("kind") == "config_error"), findings[0])
+        pfile = str(primary.get("file_path") or "repo")
+        is_cfg = primary.get("kind") == "config_error"
+        store.save_revision(
+            ConfigRevision(
+                id=f"{run_id}:CFG-SCAN-1",
+                repository=source,
+                path=pfile,
+                object_kind="RepoConfig" if is_cfg else "PythonModule",
+                object_name=pfile,
+                field_name="config" if is_cfg else "source_snippet",
+                previous_value="valid" if is_cfg else "clean",
+                current_value=str(primary.get("message", "scan_error"))[:120],
+                commit_sha=repo_info["short_head_sha"],
+                author="custom-repo-baseline",
+                committed_at=now - timedelta(minutes=60),
+                message=f"Imported custom repository snapshot ({repo_info['short_head_sha']})",
+                is_emergency=False,
+            ),
+            run_id=run_id,
+            source="git",
+        )
+
+    return {
+        "simulation_run": sim_run,
+        "run_id": run_id,
+        "healthy": bool(scan["healthy"]),
+        "repo": repo_info,
+        "scan": scan,
+    }
