@@ -138,9 +138,10 @@ class SmtpEmailService:
             sev_bg, sev_fg, sev_border = "#EFF6FF", "#1D4ED8", "#BFDBFE"
 
         event_labels = {
-            "incident.detected": "Autonomous Incident Detected",
+            "incident.detected": "Critical Incident Detected",
             "approval.requested": "Human Authorization Required",
-            "recovery.verified": "Recovery Independently Verified",
+            "incident.escalated": "Incident Escalated — Attention Required",
+            "unusual.activity": "Unusual Activity Flagged by Guardrails",
             "smtp.test": "SMTP Alert Channel Ready",
         }
         headline = event_labels.get(event_type, event_type.replace(".", " ").title())

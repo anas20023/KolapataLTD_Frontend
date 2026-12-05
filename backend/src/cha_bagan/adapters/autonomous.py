@@ -487,6 +487,11 @@ class IncidentCommander:
             self.store.append_history(
                 HistoryEvent(f"EVT-{uuid.uuid4().hex[:8]}", inc.id, "incident_escalated", "output-guardrail", datetime.now(UTC), res.termination_reason)
             )
+            self.store.enqueue_outbox(
+                f"evt_{uuid.uuid4().hex[:12]}",
+                "incident.escalated",
+                {"incident_id": inc.id, "severity": inc.severity.value, "summary": res.termination_reason},
+            )
             return {"agent_run_id": agent_run_id, "status": res.status}
 
         dispatcher = ToolDispatcher(
@@ -548,6 +553,15 @@ class IncidentCommander:
             self.store.append_history(
                 HistoryEvent(f"EVT-{uuid.uuid4().hex[:8]}", inc.id, "injection_flagged", "input-guardrail", datetime.now(UTC), f"Flagged untrusted instructions: {out['injection_flags']}")
             )
+            self.store.enqueue_outbox(
+                f"evt_{uuid.uuid4().hex[:12]}",
+                "unusual.activity",
+                {
+                    "incident_id": inc.id,
+                    "severity": inc.severity.value,
+                    "summary": f"Untrusted prompt-injection instructions flagged in telemetry: {out['injection_flags']}",
+                },
+            )
         proposal = out.get("proposal")
         if proposal and proposal.get("disposition") == "propose" and inc.status == IncidentStatus.DETECTED:
             inc.attributed_cause = proposal
@@ -571,6 +585,12 @@ class IncidentCommander:
             self.store.append_history(
                 HistoryEvent(f"EVT-{uuid.uuid4().hex[:8]}", inc.id, "incident_escalated" if inc.status == IncidentStatus.ESCALATED else "needs_review", out.get("adapter", "gemini"), datetime.now(UTC), str(out.get("termination_reason", "Review required.")))
             )
+            if inc.status == IncidentStatus.ESCALATED:
+                self.store.enqueue_outbox(
+                    f"evt_{uuid.uuid4().hex[:12]}",
+                    "incident.escalated",
+                    {"incident_id": inc.id, "severity": inc.severity.value, "summary": str(out.get("termination_reason", "Agent escalated."))},
+                )
         return {"agent_run_id": agent_run_id, "status": out["status"], "incident_status": inc.status.value}
 
     def _plan_remediation(self, inc: Incident, settings: dict[str, Any]) -> dict[str, Any]:
@@ -627,6 +647,11 @@ class IncidentCommander:
         if safety.escalate:
             transition_incident(inc, IncidentStatus.ESCALATED)
             self.store.append_history(HistoryEvent(f"EVT-{uuid.uuid4().hex[:8]}", inc.id, "incident_escalated", "safety-chain", datetime.now(UTC), safety.reason))
+            self.store.enqueue_outbox(
+                f"evt_{uuid.uuid4().hex[:12]}",
+                "incident.escalated",
+                {"incident_id": inc.id, "severity": inc.severity.value, "summary": safety.reason},
+            )
             if sim:
                 self.store.update_simulation_state(sim["id"], status="COMPLETED")
         elif safety.requires_approval:
@@ -780,6 +805,12 @@ class IncidentCommander:
             self.store.append_history(
                 HistoryEvent(f"EVT-{uuid.uuid4().hex[:8]}", inc.id, "incident_escalated" if should_escalate else "action_refused", "independent-verifier", now, rec.summary)
             )
+            if should_escalate:
+                self.store.enqueue_outbox(
+                    f"evt_{uuid.uuid4().hex[:12]}",
+                    "incident.escalated",
+                    {"incident_id": inc.id, "severity": inc.severity.value, "summary": rec.summary},
+                )
             if sim and next_st == IncidentStatus.ESCALATED:
                 self.store.update_simulation_state(sim["id"], status="COMPLETED")
         return {"recovered": recovered, "incident_status": inc.status.value}
@@ -855,13 +886,21 @@ class AutonomousOrchestrator:
 
     def _handle_outbox_event(self, evt: dict[str, Any]) -> None:
         etype = str(evt.get("event_type", ""))
-        if etype in {"incident.detected", "approval.requested", "recovery.verified"}:
-            payload = dict(evt.get("payload") or {})
-            if etype in {"incident.detected", "approval.requested", "recovery.verified"} and payload.get("incident_id"):
-                inc = self.store.get_incident(str(payload["incident_id"]))
-                if inc is not None:
-                    payload.setdefault("severity", inc.severity.value)
-                    payload.setdefault("summary", inc.summary)
+        payload = dict(evt.get("payload") or {})
+        if payload.get("incident_id"):
+            inc = self.store.get_incident(str(payload["incident_id"]))
+            if inc is not None:
+                payload.setdefault("severity", inc.severity.value)
+                payload.setdefault("summary", inc.summary)
+
+        # Send email ONLY for: (1) Critical incidents (SEV-1), (2) User approval required, (3) Unusual activities / escalations
+        should_email = False
+        if etype == "incident.detected":
+            should_email = str(payload.get("severity", "")).upper() == "SEV-1"
+        elif etype in {"approval.requested", "incident.escalated", "unusual.activity"}:
+            should_email = True
+
+        if should_email:
             self.email_service.send_incident_notification(etype, payload)
 
     def run_once(

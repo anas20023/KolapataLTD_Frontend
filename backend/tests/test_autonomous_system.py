@@ -458,4 +458,16 @@ def test_creative_mesh_incidents_healthy_defaults_topology_intervals_and_smtp(tm
     assert "IBM Plex Mono" in sent_msgs[0][1]
     assert "INC-1" in sent_msgs[0][1]
 
+    # Selective outbox email policy: skip SEV-2 detection & recovery.verified; send SEV-1, approval.requested, unusual.activity, incident.escalated
+    orch = AutonomousOrchestrator(app.state.store, gemini_client=None, email_service=svc)
+    sent_msgs.clear()
+    orch._handle_outbox_event({"event_type": "incident.detected", "payload": {"incident_id": "INC-X", "severity": "SEV-2", "summary": "minor"}})
+    orch._handle_outbox_event({"event_type": "recovery.verified", "payload": {"incident_id": "INC-X", "severity": "SEV-1", "summary": "recovered"}})
+    assert len(sent_msgs) == 0
+    orch._handle_outbox_event({"event_type": "incident.detected", "payload": {"incident_id": "INC-1", "severity": "SEV-1", "summary": "critical"}})
+    orch._handle_outbox_event({"event_type": "approval.requested", "payload": {"incident_id": "INC-2", "severity": "SEV-2", "summary": "needs approval"}})
+    orch._handle_outbox_event({"event_type": "unusual.activity", "payload": {"incident_id": "INC-3", "severity": "SEV-1", "summary": "prompt injection"}})
+    orch._handle_outbox_event({"event_type": "incident.escalated", "payload": {"incident_id": "INC-4", "severity": "SEV-1", "summary": "escalated"}})
+    assert len(sent_msgs) == 4
+
 
