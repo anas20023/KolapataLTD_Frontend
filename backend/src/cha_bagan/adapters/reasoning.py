@@ -170,6 +170,8 @@ class DeterministicRulesReasoningAdapter:
             failure_mode = "RETRY_AMPLIFICATION"
         elif "canary" in observed_subsets or "canary" in observed_logs:
             failure_mode = "CANARY_REGRESSION"
+        elif "duration" in observed_metric_names or "timeout" in observed_logs or "UT" in observed_flags:
+            failure_mode = "LATENCY_DEGRADATION"
 
         affected_svcs = {str(m.get("service", "")) for m in metrics} | {str(s.get("service", "")) for s in spans}
         ranked: list[tuple[int, dict[str, Any], str]] = []
@@ -195,6 +197,9 @@ class DeterministicRulesReasoningAdapter:
             elif failure_mode == "RETRY_AMPLIFICATION" and "retries" in field_l:
                 score += 55
                 reasons.append("retry policy change matches internal load amplification")
+            elif failure_mode == "LATENCY_DEGRADATION" and ("timeout" in field_l or "http2" in field_l or "virtualservice" in str(c.get("object_kind", "")).lower()):
+                score += 50
+                reasons.append("timeout/stream limit matches latency degradation")
             elif "canary" in field_l or "weight" in field_l:
                 score += 45
                 reasons.append("canary traffic weight change matches subset error signal")
@@ -231,9 +236,16 @@ class DeterministicRulesReasoningAdapter:
                 }
             )
 
+        error_span_svcs = [
+            str(s.get("service", ""))
+            for s in spans
+            if str(s.get("payload", {}).get("status_code", "")).upper() == "ERROR"
+            or (str(s.get("payload", {}).get("status_code", "200")).isdigit() and int(s["payload"]["status_code"]) >= 500)
+        ]
+        symptom_svc = error_span_svcs[0] if error_span_svcs else (metrics[0].get("service", "payments-api") if metrics else "payments-api")
         proposal = {
             "disposition": "propose",
-            "symptom_service": metrics[0].get("service", "payments-api") if metrics else "payments-api",
+            "symptom_service": symptom_svc,
             "object_kind": top_change.get("object_kind", "Config"),
             "object_name": top_change.get("object_name", "unknown"),
             "field": top_change.get("field"),

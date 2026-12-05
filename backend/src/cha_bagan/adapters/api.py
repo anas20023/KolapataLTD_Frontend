@@ -33,6 +33,7 @@ from cha_bagan.adapters.db import (
     compute_action_digest,
     load_database_url,
 )
+from cha_bagan.adapters.email_service import SmtpEmailService
 from cha_bagan.adapters.rag import HybridKnowledgeIndex
 from cha_bagan.adapters.reasoning import (
     DeterministicRulesReasoningAdapter,
@@ -479,14 +480,15 @@ def _platform_status_dto(store: SqlAlchemyAuditStore, app: FastAPI) -> dict[str,
 
 def create_app(
     database_url: str | None = None,
-    seed: bool = True,
+    seed: bool | None = None,
     gemini_client: Any = None,
     autonomous: bool | None = None,
 ) -> FastAPI:
     db_url = database_url or load_database_url()
     is_explicit = database_url is not None
+    do_seed = seed if seed is not None else (os.getenv("AUTO_SEED_ON_STARTUP", "false").lower() == "true")
     store = SqlAlchemyAuditStore(db_url, create_schema=is_explicit)
-    if is_explicit and seed:
+    if is_explicit and do_seed:
         seed_from_fixtures(store)
     rag_index = HybridKnowledgeIndex()
     orchestrator = AutonomousOrchestrator(store, rag_index=rag_index, gemini_client=gemini_client)
@@ -502,7 +504,7 @@ def create_app(
         store.ensure_schema()
         store.get_platform_settings()
         store.get_autonomous_config()
-        if seed:
+        if do_seed:
             seed_from_fixtures(store)
         if run_auto:
             poll_s = float(os.getenv("AUTONOMOUS_POLL_SECONDS", "5"))
@@ -591,7 +593,7 @@ def create_app(
             obs = obs_by_svc.get(s)
             obj = float(slo_configs.get(s, {}).get("objective", default_obj))
             err_budget = max(1e-6, 1.0 - obj)
-            err = obs["error_rate"] if obs else 0.001
+            err = obs["error_rate"] if obs else 0.0002
             burn_1h = round(err / err_budget, 2)
             excluded = (obs["excluded_canary"] + obs["excluded_rl"] + obs["excluded_retries"]) if obs else 0
             items.append(
@@ -609,7 +611,7 @@ def create_app(
                     "burn_1h": burn_1h,
                     "burn_6h": round(burn_1h * 0.8, 2),
                     "excluded_count": excluded,
-                    "readiness": "degraded" if burn_1h >= 14.4 else "ready",
+                    "readiness": "degraded" if burn_1h >= 2.0 else "ready",
                 }
             )
         pag = PaginationMeta(page=1, page_size=len(items) or 1, total_items=len(items), total_pages=1, has_next=False, has_previous=False)
@@ -629,7 +631,7 @@ def create_app(
             version = int(conf.get("version", 1))
             obs = obs_by_svc.get(s)
             total = obs["total"] if obs else 30000
-            good = obs["good"] if obs else round(total * objective)
+            good = obs["good"] if obs else round(total * 0.9998)
             raw_sli = round(good / total, 5)
             err_budget = max(1e-6, 1.0 - objective)
             burn_1h = round((1.0 - raw_sli) / err_budget, 2)
@@ -705,21 +707,54 @@ def create_app(
         cfg = _load_slo_yaml().get("slo", {})
         edge_set = set(cfg.get("edge_path_services", []))
         svcs = list(cfg.get("edge_path_services", [])) + list(cfg.get("off_path_services", []))
-        nodes = [
-            {
-                "id": s,
-                "label": s,
-                "tier": "edge" if s == cfg.get("edge_service") else ("core" if s in edge_set else "off-edge"),
-                "status": "healthy",
-                "rps": 100.0 if s in edge_set else 15.0,
-                "error_rate": 0.001,
-            }
-            for s in svcs
-        ]
-        edges = [
-            {"id": f"EDGE-{i}", "source": e["source"], "target": e["target"], "protocol": e["protocol"], "rps": 80.0}
-            for i, e in enumerate(TOPOLOGY_EDGES, start=1)
-        ]
+        slo_configs, obs_by_svc = store.get_slo_snapshot()
+        default_obj = float(cfg.get("default_objective", 0.999))
+        nodes: list[dict[str, Any]] = []
+        node_status: dict[str, str] = {}
+        node_note: dict[str, str] = {}
+        for s in svcs:
+            obs = obs_by_svc.get(s)
+            obj = float(slo_configs.get(s, {}).get("objective", default_obj))
+            err_budget = max(1e-6, 1.0 - obj)
+            err = obs["error_rate"] if obs else 0.0002
+            burn = err / err_budget
+            if obs and (obs.get("severity") == "SEV-1" or burn >= 14.4):
+                st = "critical"
+            elif obs and (obs.get("severity") == "SEV-2" or burn >= 2.0 or obs.get("excluded_canary", 0) > 0 or obs.get("excluded_rl", 0) > 0):
+                st = "degraded"
+            else:
+                st = "healthy"
+            node_status[s] = st
+            if obs and obs.get("note"):
+                node_note[s] = str(obs["note"])[:48]
+            nodes.append(
+                {
+                    "id": s,
+                    "label": s,
+                    "tier": "edge" if s == cfg.get("edge_service") else ("core" if s in edge_set else "off-edge"),
+                    "status": st,
+                    "rps": obs["rps"] if obs else (100.0 if s in edge_set else 15.0),
+                    "error_rate": round(err, 5),
+                }
+            )
+        edges = []
+        for i, e in enumerate(TOPOLOGY_EDGES, start=1):
+            src, tgt = e["source"], e["target"]
+            edge_impacted = node_status.get(tgt, "healthy") != "healthy" or (
+                node_status.get(src, "healthy") != "healthy" and tgt in obs_by_svc
+            )
+            note = node_note.get(tgt) or (node_note.get(src) if node_status.get(tgt, "healthy") != "healthy" else None)
+            edges.append(
+                {
+                    "id": f"EDGE-{i}",
+                    "source": src,
+                    "target": tgt,
+                    "protocol": e["protocol"],
+                    "rps": 80.0 if tgt in edge_set else 15.0,
+                    "status": node_status.get(tgt, "healthy") if edge_impacted else "healthy",
+                    "note": note if edge_impacted else None,
+                }
+            )
         return _ok(request, {"nodes": nodes, "edges": edges, "source": os.getenv("TELEMETRY_ADAPTER", "fixture")})
 
     @v1.get("/observations", tags=["Telemetry"], response_model=ApiResponse[list[dict[str, Any]]], summary="List observations")
@@ -1691,8 +1726,21 @@ def create_app(
                 "pending_monitoring_runs": len(monitoring),
                 "active_simulation_runs": len(active),
                 "worker_thread_alive": bool(orchestrator._thread and orchestrator._thread.is_alive()),
+                "smtp": SmtpEmailService().status(),
             },
         )
+
+    @v1.get("/controls/smtp", tags=["Platform"], response_model=ApiResponse[dict[str, Any]], summary="Get SMTP email notification configuration status")
+    def get_smtp_status(request: Request = None) -> dict[str, Any]:  # type: ignore[assignment]
+        return _ok(request, SmtpEmailService().status())
+
+    @v1.post("/controls/smtp/test", tags=["Platform"], response_model=ApiResponse[dict[str, Any]], summary="Send a test SMTP incident notification email")
+    def send_test_smtp(request: Request = None) -> dict[str, Any]:  # type: ignore[assignment]
+        res = SmtpEmailService().send_incident_notification(
+            "smtp.test",
+            {"incident_id": "SMTP-CHECK", "severity": "INFO", "summary": "Test SMTP notification from CHA-BAGAN OPS AI backend."},
+        )
+        return _ok(request, res)
 
     @v1.post("/autonomous/config", tags=["Platform"], response_model=ApiResponse[dict[str, Any]], summary="Configure autonomous simulator & commander")
     def update_autonomous_config(body: AutonomousConfigRequest, request: Request = None) -> dict[str, Any]:  # type: ignore[assignment]
@@ -1728,7 +1776,7 @@ def create_app(
     @v1.post("/autonomous/tick", tags=["Platform"], response_model=ApiResponse[dict[str, Any]], summary="Execute one deterministic autonomous simulator + monitor + commander cycle")
     def trigger_autonomous_tick(body: AutonomousTickRequest | None = None, request: Request = None) -> dict[str, Any]:  # type: ignore[assignment]
         req_b = body or AutonomousTickRequest()
-        if req_b.scenario_id and req_b.scenario_id.upper() not in {s["id"] for s in SCENARIO_CATALOG}:
+        if req_b.scenario_id and req_b.scenario_id.upper() != "CREATIVE" and req_b.scenario_id.upper() not in {s["id"] for s in SCENARIO_CATALOG}:
             raise AppApiError(ErrorCode.RESOURCE_NOT_FOUND, f"Unknown scenario '{req_b.scenario_id}'.")
         res = orchestrator.run_once(
             emit_baseline=req_b.emit_baseline,

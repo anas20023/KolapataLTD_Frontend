@@ -1,4 +1,3 @@
-import { isMockModeEnabled } from "@/lib/api";
 import type { StreamEventDto } from "@/types/api";
 
 export type StreamConnectionState =
@@ -16,11 +15,6 @@ export interface EventStreamCallbacks {
 
 export function subscribeConsoleEvents(callbacks: EventStreamCallbacks): () => void {
   if (typeof window === "undefined") {
-    return () => {};
-  }
-
-  if (isMockModeEnabled()) {
-    callbacks.onStateChange("mock");
     return () => {};
   }
 

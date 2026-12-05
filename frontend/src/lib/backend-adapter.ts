@@ -1,4 +1,4 @@
-import { apiFetch, apiFetchEnvelope, isMockModeEnabled } from "@/lib/api";
+import { apiFetch, apiFetchEnvelope } from "@/lib/api";
 import type {
   AgentRunDetailDto,
   AgentRunDto,
@@ -36,7 +36,7 @@ async function fetchPaginatedList<T>(
     items: data,
     total: meta?.pagination?.total_items ?? data.length,
     next_cursor: meta?.pagination?.next_cursor ?? null,
-    source: isMockModeEnabled() ? "mock" : "live",
+    source: "live",
     pagination: meta?.pagination ?? null,
   };
 }
@@ -138,9 +138,6 @@ export async function fetchPlatformStatus(
 }
 
 export async function fetchMetricsText(signal?: AbortSignal): Promise<string> {
-  if (isMockModeEnabled()) {
-    return "# TYPE cha_bagan_incidents_total gauge\ncha_bagan_incidents_total 3\n";
-  }
   const target =
     typeof window !== "undefined" ? "/api/backend/metrics" : "/metrics";
   const res = await fetch(target, { signal, cache: "no-store" });

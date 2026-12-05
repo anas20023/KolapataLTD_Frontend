@@ -7,6 +7,7 @@ import {
   Bot,
   Check,
   GitPullRequest,
+  Mail,
   Pause,
   Play,
   PlayCircle,
@@ -31,6 +32,7 @@ import {
   useApprovalDecisionMutation,
   useAutonomousFeedQuery,
   useAutonomousStatusQuery,
+  useTestSmtpMutation,
   useTriggerAutonomousTickMutation,
   useUpdateAutonomousConfigMutation,
 } from "@/features/console/queries";
@@ -38,8 +40,15 @@ import { SeverityBadge } from "@/features/shared/data-source-banner";
 import { useSession } from "@/lib/auth-client";
 import { formatBstDateTime } from "@/lib/format";
 
+const INTERVAL_OPTIONS = [
+  { seconds: 60, label: "1 min" },
+  { seconds: 120, label: "2 mins" },
+  { seconds: 300, label: "5 mins" },
+  { seconds: 600, label: "10 mins" },
+] as const;
+
 const AUTONOMOUS_SCENARIOS = [
-  { id: "", label: "Next in 9-scenario cycle" },
+  { id: "CREATIVE", label: "AI Creative (Any Mesh Service)" },
   { id: "A", label: "A · Connection pool overflow" },
   { id: "B", label: "B · Canary failure (SEV-2)" },
   { id: "C", label: "C · Mesh 429 rate-limit" },
@@ -60,8 +69,9 @@ export function AutonomousView() {
   const configMutation = useUpdateAutonomousConfigMutation();
   const tickMutation = useTriggerAutonomousTickMutation();
   const approvalMutation = useApprovalDecisionMutation();
+  const smtpTestMutation = useTestSmtpMutation();
 
-  const [selectedScenario, setSelectedScenario] = useState<string>("");
+  const [selectedScenario, setSelectedScenario] = useState<string>("CREATIVE");
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionInfo, setActionInfo] = useState<string | null>(null);
 
@@ -75,16 +85,44 @@ export function AutonomousView() {
     try {
       const next = await configMutation.mutateAsync({
         enabled: !status.enabled,
-        interval_seconds: 60,
+        interval_seconds: status.interval_seconds || 60,
         mode: status.mode === "manual" ? "sequential" : status.mode,
       });
       setActionInfo(
         next.enabled
-          ? "Autonomous loop active: 1 incident generated & handled every 60s."
+          ? `Autonomous loop active: 1 incident generated every ${Math.round(next.interval_seconds / 60)} min.`
           : "Autonomous loop paused."
       );
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "Failed to update autonomous loop");
+    }
+  }
+
+  async function handleIntervalChange(intervalSeconds: number) {
+    setActionError(null);
+    setActionInfo(null);
+    try {
+      const next = await configMutation.mutateAsync({
+        interval_seconds: intervalSeconds,
+      });
+      setActionInfo(`Generation interval updated to ${Math.round(next.interval_seconds / 60)} min (${next.interval_seconds}s).`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Failed to update interval");
+    }
+  }
+
+  async function handleTestSmtp() {
+    setActionError(null);
+    setActionInfo(null);
+    try {
+      const res = await smtpTestMutation.mutateAsync();
+      if (res.sent) {
+        setActionInfo(`Test email sent to ${(res.recipients ?? []).join(", ")}.`);
+      } else {
+        setActionError(res.reason || `SMTP status: ${res.status}`);
+      }
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "SMTP test failed");
     }
   }
 
@@ -142,10 +180,11 @@ export function AutonomousView() {
         <div>
           <h1 className="flex items-center gap-2 text-lg font-semibold tracking-tight">
             <PlayCircle className="size-4 text-primary" aria-hidden="true" />
-            Autonomous Incident Loop (1 / min)
+            Autonomous Incident Loop
           </h1>
           <p className="text-xs text-muted-foreground">
-            Generates 1 fault incident every 60s, investigates with AI, executes authorized actions, stores changes, or requests approval
+            Generates creative mesh incidents or healthy baseline checks every{" "}
+            {status ? `${Math.round(status.interval_seconds / 60)} min` : "1 min"}, investigates with AI, notifies via SMTP, and tracks approvals
           </p>
         </div>
 
@@ -155,9 +194,36 @@ export function AutonomousView() {
               variant={status.enabled ? "default" : "secondary"}
               className="font-mono text-[11px]"
             >
-              {status.enabled ? `AUTO ON · ${status.interval_seconds}s · ${status.mode}` : `PAUSED · ${status.mode}`}
+              {status.enabled
+                ? `AUTO ON · ${Math.round(status.interval_seconds / 60)}m · ${status.mode}`
+                : `PAUSED · ${Math.round(status.interval_seconds / 60)}m`}
             </Badge>
           ) : null}
+
+          {status?.smtp ? (
+            <Badge
+              variant="outline"
+              className="font-mono text-[10px]"
+            >
+              {status.smtp.configured
+                ? `SMTP Ready (${status.smtp.recipients_count} to)`
+                : "SMTP Env Unset"}
+            </Badge>
+          ) : null}
+
+          <select
+            aria-label="Incident generation interval"
+            value={String(Math.round(status?.interval_seconds ?? 60))}
+            disabled={configMutation.isPending || !status}
+            onChange={(e) => void handleIntervalChange(Number(e.target.value))}
+            className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground"
+          >
+            {INTERVAL_OPTIONS.map((opt) => (
+              <option key={opt.seconds} value={String(opt.seconds)}>
+                Every {opt.label}
+              </option>
+            ))}
+          </select>
 
           <Button
             type="button"
@@ -169,14 +235,25 @@ export function AutonomousView() {
             {status?.enabled ? (
               <>
                 <Pause className="size-3.5" aria-hidden="true" />
-                Pause 1/min
+                Pause Loop
               </>
             ) : (
               <>
                 <Play className="size-3.5" aria-hidden="true" />
-                Start 1/min
+                Start Loop
               </>
             )}
+          </Button>
+
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={smtpTestMutation.isPending}
+            onClick={() => void handleTestSmtp()}
+          >
+            <Mail className="size-3.5" aria-hidden="true" />
+            Test Email
           </Button>
 
           <select

@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from cha_bagan.adapters.db import SqlAlchemyAuditStore, compute_action_digest
+from cha_bagan.adapters.email_service import SmtpEmailService
 from cha_bagan.adapters.live_telemetry import LiveTelemetryAdapter
 from cha_bagan.adapters.rag import HybridKnowledgeIndex
 from cha_bagan.adapters.reasoning import (
@@ -20,6 +21,7 @@ from cha_bagan.adapters.simulation import (
     apply_simulated_remediation,
     emit_healthy_baseline,
     emit_post_action_tick,
+    inject_creative_fault_blueprint,
     inject_fault_blueprint,
 )
 from cha_bagan.adapters.telemetry_meta import trace_stage
@@ -59,11 +61,13 @@ class SimulationWorker:
         scenarios: tuple[str, ...] = SUPPORTED_AUTONOMOUS_SCENARIOS,
         telemetry_adapter: LiveTelemetryAdapter | None = None,
         rng: random.Random | None = None,
+        gemini_client: Any = None,
     ) -> None:
         self.store = store
         self.scenarios = scenarios
         self.telemetry_adapter = telemetry_adapter or LiveTelemetryAdapter()
         self._rng = rng or random.Random()
+        self.gemini_client = gemini_client
 
     def _pick_next_scenario(self, mode: str, cursor: int) -> tuple[str, int]:
         if mode == "randomized":
@@ -108,16 +112,24 @@ class SimulationWorker:
 
         next_cursor = cfg["sequential_cursor"]
         if should_inject:
-            if scenario_id:
+            if scenario_id and scenario_id.upper() != "CREATIVE":
                 chosen = scenario_id.upper()
+                injected_run = inject_fault_blueprint(
+                    self.store,
+                    scenario_id=chosen,
+                    sim_clock_utc=sim_clock,
+                    mode=mode,
+                )
             else:
-                chosen, next_cursor = self._pick_next_scenario(mode, next_cursor)
-            injected_run = inject_fault_blueprint(
-                self.store,
-                scenario_id=chosen,
-                sim_clock_utc=sim_clock,
-                mode=mode if not scenario_id else "manual",
-            )
+                seed_sc, next_cursor = self._pick_next_scenario(mode, next_cursor)
+                injected_run = inject_creative_fault_blueprint(
+                    self.store,
+                    sim_clock_utc=sim_clock,
+                    mode=mode,
+                    scenario_seed=seed_sc,
+                    rng=self._rng,
+                    gemini_client=self.gemini_client,
+                )
             last_fault = now_real
 
         self.store.update_autonomous_config(
@@ -311,6 +323,8 @@ class MonitoringWorker:
             headline = "Pending-queue overflow (UO) & elevated DB pool usage"
         elif overflow_detected:
             headline = "Upstream connection/pending overflow (UO)"
+        elif latency_breach:
+            headline = "Elevated mesh p99 latency degradation"
         else:
             headline = "Telemetry anomaly detected"
 
@@ -330,6 +344,17 @@ class MonitoringWorker:
                 continue
             finding = self._evaluate_run_telemetry(run)
             if finding is None:
+                self.store.update_simulation_state(run["id"], status="COMPLETED")
+                self.store.append_history(
+                    HistoryEvent(
+                        id=f"EVT-{uuid.uuid4().hex[:8]}",
+                        entity_id=run["id"],
+                        event_type="healthy_telemetry_verified",
+                        actor="monitoring-worker",
+                        timestamp=datetime.now(UTC),
+                        note=f"Monitor evaluated stream {run['id']}: within SLO; no incident created.",
+                    )
+                )
                 continue
 
             inc_id = f"INC-AUTO-{uuid.uuid4().hex[:6]}"
@@ -741,6 +766,11 @@ class IncidentCommander:
         )
         if recovered:
             self.store.append_history(HistoryEvent(f"EVT-{uuid.uuid4().hex[:8]}", inc.id, "recovery_verified", "independent-verifier", now, rec.summary))
+            self.store.enqueue_outbox(
+                f"evt_{uuid.uuid4().hex[:12]}",
+                "recovery.verified",
+                {"incident_id": inc.id, "severity": inc.severity.value, "summary": rec.summary},
+            )
             if sim:
                 self.store.update_simulation_state(sim["id"], status="COMPLETED")
         else:
@@ -811,15 +841,28 @@ class AutonomousOrchestrator:
         rag_index: HybridKnowledgeIndex | None = None,
         gemini_client: Any = None,
         scenarios: tuple[str, ...] = SUPPORTED_AUTONOMOUS_SCENARIOS,
+        email_service: SmtpEmailService | None = None,
     ) -> None:
         self.store = store
         self.lock = threading.RLock()
-        self.simulator = SimulationWorker(store, scenarios=scenarios)
+        self.email_service = email_service or SmtpEmailService()
+        self.simulator = SimulationWorker(store, scenarios=scenarios, gemini_client=gemini_client)
         self.monitor = MonitoringWorker(store)
         self.commander = IncidentCommander(store, rag_index=rag_index, gemini_client=gemini_client)
-        self.outbox = OutboxWorker(store, worker_id="worker-1")
+        self.outbox = OutboxWorker(store, worker_id="worker-1", handler=self._handle_outbox_event)
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
+
+    def _handle_outbox_event(self, evt: dict[str, Any]) -> None:
+        etype = str(evt.get("event_type", ""))
+        if etype in {"incident.detected", "approval.requested", "recovery.verified"}:
+            payload = dict(evt.get("payload") or {})
+            if etype in {"incident.detected", "approval.requested", "recovery.verified"} and payload.get("incident_id"):
+                inc = self.store.get_incident(str(payload["incident_id"]))
+                if inc is not None:
+                    payload.setdefault("severity", inc.severity.value)
+                    payload.setdefault("summary", inc.summary)
+            self.email_service.send_incident_notification(etype, payload)
 
     def run_once(
         self,

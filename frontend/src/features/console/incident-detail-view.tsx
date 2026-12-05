@@ -87,7 +87,10 @@ export function IncidentDetailView({ id }: { id: string }) {
   const startAgentMutation = useStartAgentRunMutation();
 
   const [commandError, setCommandError] = useState<string | null>(null);
-  const [commandSuccess, setCommandSuccess] = useState<string | null>(null);
+  const [commandSuccess, setCommandSuccess] = useState<{
+    label: string;
+    fields: Array<{ key: string; value: string }>;
+  } | null>(null);
 
   // PATCH severity/review state
   const [nextSeverity, setNextSeverity] = useState<Severity>("SEV-1");
@@ -131,7 +134,6 @@ export function IncidentDetailView({ id }: { id: string }) {
   }
 
   const inc = detailQuery.data;
-  const effectivePlanId = planIdInput.trim() || inc.plan?.id || "";
   const history = historyQuery.data?.items ?? [];
   const primaryCandidate = inc.attribution.candidates[0];
 
@@ -143,7 +145,28 @@ export function IncidentDetailView({ id }: { id: string }) {
       if (res && typeof res === "object" && "plan_id" in res && typeof res.plan_id === "string") {
         setPlanIdInput(res.plan_id);
       }
-      setCommandSuccess(`${label} succeeded${res ? `: ${JSON.stringify(res)}` : "."}`);
+      const fields: Array<{ key: string; value: string }> = [];
+      if (res && typeof res === "object") {
+        const rec = res as Record<string, unknown>;
+        const picks: Array<[string, unknown]> = [
+          ["Incident", rec.id ?? rec.incident_id],
+          ["Status", rec.status],
+          ["Severity", rec.severity],
+          ["Primary Service", rec.primary_service],
+          ["Target", rec.cause_vs_symptom ?? rec.target],
+          ["Plan ID", rec.plan_id ?? (rec.plan && typeof rec.plan === "object" ? (rec.plan as Record<string, unknown>).id : undefined)],
+          ["Approval", rec.approval_state],
+          ["Action ID", rec.action_id],
+          ["Recovered", rec.recovered !== undefined ? String(rec.recovered) : undefined],
+          ["Agent Run", rec.agent_run_id],
+        ];
+        for (const [k, v] of picks) {
+          if (v !== undefined && v !== null && String(v).trim() !== "") {
+            fields.push({ key: k, value: String(v) });
+          }
+        }
+      }
+      setCommandSuccess({ label: `${label} succeeded`, fields });
     } catch (err) {
       if (err instanceof ApiError) {
         setCommandError(
@@ -206,9 +229,23 @@ export function IncidentDetailView({ id }: { id: string }) {
       {commandSuccess ? (
         <Alert className="border-status-verified/40 bg-status-verified/10">
           <CheckCircle2 className="size-4 text-status-verified" aria-hidden="true" />
-          <AlertTitle className="text-xs font-semibold">Command Recorded</AlertTitle>
-          <AlertDescription className="font-mono text-xs break-all">
-            {commandSuccess}
+          <AlertTitle className="text-xs font-semibold">{commandSuccess.label}</AlertTitle>
+          <AlertDescription className="mt-1.5 text-xs">
+            {commandSuccess.fields.length > 0 ? (
+              <div className="flex flex-wrap gap-2">
+                {commandSuccess.fields.map((f) => (
+                  <span
+                    key={f.key}
+                    className="inline-flex items-center gap-1 rounded border border-border/70 bg-background/80 px-2 py-0.5 font-mono text-[11px]"
+                  >
+                    <span className="text-muted-foreground">{f.key}:</span>
+                    <span className="font-medium text-foreground">{f.value}</span>
+                  </span>
+                ))}
+              </div>
+            ) : (
+              <span>Action recorded cleanly.</span>
+            )}
           </AlertDescription>
         </Alert>
       ) : null}
@@ -592,80 +629,50 @@ export function IncidentDetailView({ id }: { id: string }) {
               inc.verification?.cause_removed && inc.verification?.symptom_resolved
             );
 
-              <div className="flex flex-col gap-2 border-t border-border pt-3 sm:flex-row sm:items-center">
-                <Input
-                  value={effectivePlanId}
-                  onChange={(e) => setPlanIdInput(e.target.value)}
-                  placeholder={inc.plan?.id || "Propose a plan first"}
-                  className="h-8 w-36 font-mono text-xs"
-                  aria-label="Plan ID"
-                />
-                <Input
-                  value={approvalRationale}
-                  onChange={(e) => setApprovalRationale(e.target.value)}
-                  placeholder="Approval / rejection rationale..."
-                  className="h-8 text-xs"
-                  aria-label="Approval rationale"
-                />
-                <div className="flex shrink-0 flex-wrap gap-2">
-                  <Button
-                    type="button"
-                    size="sm"
-                    disabled={approvalMutation.isPending || !effectivePlanId}
-                    onClick={() =>
-                      void runCommand("Approve plan", () =>
-                        approvalMutation.mutateAsync({
-                          incidentId: inc.id,
-                          planId: effectivePlanId,
-                          decision: "approve",
-                          actor,
-                          rationale: approvalRationale || "Approved in console",
-                        })
-                      )
-                    }
-                  >
-                    Approve
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={approvalMutation.isPending || !effectivePlanId}
-                    onClick={() =>
-                      void runCommand("Reject plan", () =>
-                        approvalMutation.mutateAsync({
-                          incidentId: inc.id,
-                          planId: effectivePlanId,
-                          decision: "reject",
-                          actor,
-                          rationale: approvalRationale || "Rejected in console",
-                        })
-                      )
-                    }
-                  >
-                    Reject
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="destructive"
-                    disabled={approvalMutation.isPending || !effectivePlanId}
-                    onClick={() =>
-                      void runCommand("Escalate plan", () =>
-                        approvalMutation.mutateAsync({
-                          incidentId: inc.id,
-                          planId: effectivePlanId,
-                          decision: "escalate",
-                          actor,
-                          rationale: approvalRationale || "Escalated in console",
-                        })
-                      )
-                    }
-                  >
-                    Escalate
-                  </Button>
-                </div>
-              </div>
+            const stageGuidance: Record<string, { badge: string; text: string }> = {
+              DETECTED: {
+                badge: "Step 1 · Investigate",
+                text: "Run AI investigation or confirm a root cause in Attribution before planning a fix.",
+              },
+              ATTRIBUTING: {
+                badge: "Step 1 · Investigating",
+                text: "AI agent is correlating telemetry and change events.",
+              },
+              NEEDS_REVIEW: {
+                badge: "Needs Operator Review",
+                text: "Evidence is incomplete or declined. Confirm root cause in Attribution to proceed.",
+              },
+              ATTRIBUTED: {
+                badge: "Step 2 · Create Plan",
+                text: "Choose a remediation strategy below to generate a plan and evaluate safety guards.",
+              },
+              PLANNING: {
+                badge: "Step 2 · Create Plan",
+                text: "Choose a remediation strategy below to generate a plan and evaluate safety guards.",
+              },
+              AWAITING_APPROVAL: {
+                badge: "Step 3 · Human Approval",
+                text: `A safety guardrail or autonomy policy paused ${effectivePlanId || "this plan"}. Approve, reject, or escalate below.`,
+              },
+              EXECUTING: {
+                badge: "Step 4 · Execute Fix",
+                text: `Plan ${effectivePlanId || ""} is approved. Run the remediation action below.`,
+              },
+              VERIFYING: {
+                badge: isVerified ? "Step 6 · Close Incident" : "Step 5 · Verify Recovery",
+                text: isVerified
+                  ? "Recovery verified. Enter error budget consumed and close the incident."
+                  : "Action completed. Run Verification to confirm the fault cleared cleanly.",
+              },
+              RESOLVED: {
+                badge: "Closed",
+                text: "Incident is resolved. Reopen only if telemetry regresses.",
+              },
+              ESCALATED: {
+                badge: "Escalated",
+                text: "Blocked by safety/GitOps ownership or failed verification. Resume planning once resolved externally.",
+              },
+            };
 
             const guide = stageGuidance[inc.status] ?? {
               badge: inc.status,

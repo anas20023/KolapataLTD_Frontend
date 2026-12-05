@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { apiFetch, createIdempotencyKey, isMockModeEnabled } from "@/lib/api";
+import { apiFetch, createIdempotencyKey } from "@/lib/api";
 import {
   fetchAgentRunDetail,
   fetchAgentRuns,
@@ -258,7 +258,19 @@ export function useTriggerAutonomousTickMutation() {
       void queryClient.invalidateQueries({ queryKey: queryKeys.approvals });
       void queryClient.invalidateQueries({ queryKey: queryKeys.history("all") });
       void queryClient.invalidateQueries({ queryKey: queryKeys.platformStatus });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.services });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.topology });
     },
+  });
+}
+
+export function useTestSmtpMutation() {
+  return useMutation({
+    mutationFn: () =>
+      apiFetch<{ sent: boolean; status: string; reason?: string; recipients?: string[] }>(
+        "/api/v1/controls/smtp/test",
+        { method: "POST" }
+      ),
   });
 }
 
@@ -336,29 +348,20 @@ export function useApprovalDecisionMutation() {
       decision: "approve" | "reject" | "escalate";
       actor: string;
       rationale: string;
-    }) => {
-      const mockDecision =
-        input.decision === "approve" ? "approved" : "rejected";
-      return apiFetch<Record<string, unknown>>(
+    }) =>
+      apiFetch<Record<string, unknown>>(
         `/api/v1/incidents/${encodeURIComponent(input.incidentId)}/approvals`,
         {
           method: "POST",
-          body: isMockModeEnabled()
-            ? {
-                approval_id: input.approvalId ?? input.planId,
-                decision: mockDecision,
-                rationale: input.rationale,
-              }
-            : {
-                plan_id: input.planId,
-                approval_id: input.approvalId,
-                decision: input.decision,
-                actor: input.actor,
-                rationale: input.rationale,
-              },
+          body: {
+            plan_id: input.planId,
+            approval_id: input.approvalId,
+            decision: input.decision,
+            actor: input.actor,
+            rationale: input.rationale,
+          },
         }
-      );
-    },
+      ),
     onSuccess: (_data, vars) => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.approvals });
       void queryClient.invalidateQueries({ queryKey: queryKeys.autonomousFeed });

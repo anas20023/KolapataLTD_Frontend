@@ -16,15 +16,11 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
-    cast,
     create_engine,
     func,
-    literal,
-    null,
     or_,
     select,
     text,
-    union_all,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -746,7 +742,9 @@ class SqlAlchemyAuditStore:
 
     def list_all_plans(self) -> list[dict[str, Any]]:
         with self._session_factory() as session:
-            rows = session.scalars(select(RemediationPlanRow)).all()
+            rows = session.scalars(
+                select(RemediationPlanRow).where(RemediationPlanRow.incident_id.in_(select(IncidentRow.id)))
+            ).all()
             return [
                 {
                     "id": r.id,
@@ -1262,48 +1260,103 @@ class SqlAlchemyAuditStore:
             return out
 
     def get_slo_snapshot(self) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
-        """Fetch SLO overrides and latest pre-action metric summaries in 1 SQL round trip."""
-        cfg_q = select(
-            literal("cfg").label("k"),
-            SloConfigRow.service_id.label("svc"),
-            SloConfigRow.objective.label("obj"),
-            SloConfigRow.version.label("ver"),
-            cast(null(), JSON).label("payload"),
-        )
-        obs_sub = (
-            select(
-                literal("obs").label("k"),
-                ObservationRow.service.label("svc"),
-                literal(0.0).label("obj"),
-                literal(0).label("ver"),
-                ObservationRow.payload.label("payload"),
-            )
-            .where(ObservationRow.kind == "metric", ObservationRow.phase == "pre_action")
-            .order_by(ObservationRow.timestamp.desc())
-            .limit(50)
-            .subquery()
-        )
-        obs_q = select(obs_sub.c.k, obs_sub.c.svc, obs_sub.c.obj, obs_sub.c.ver, obs_sub.c.payload)
+        """Fetch SLO overrides and active-incident service telemetry (healthy by default)."""
         configs: dict[str, dict[str, Any]] = {}
         metrics: dict[str, dict[str, Any]] = {}
+        active_statuses = (
+            IncidentStatus.DETECTED.value,
+            IncidentStatus.ATTRIBUTING.value,
+            IncidentStatus.ATTRIBUTED.value,
+            IncidentStatus.NEEDS_REVIEW.value,
+            IncidentStatus.PLANNING.value,
+            IncidentStatus.AWAITING_APPROVAL.value,
+            IncidentStatus.EXECUTING.value,
+            IncidentStatus.VERIFYING.value,
+        )
         with self._session_factory() as session:
-            for k, svc, obj, ver, payload in session.execute(union_all(cfg_q, obs_q)).all():
-                if k == "cfg":
-                    configs[svc] = {"service_id": svc, "objective": float(obj), "version": int(ver)}
-                elif svc not in metrics:
-                    p = payload or {}
-                    err = float(p.get("value", p.get("error_rate", 0.001)))
-                    total = int(p.get("total", p.get("denominator_total", 30000)))
-                    good = int(p.get("good", max(0, round(total * (1.0 - err)))))
-                    metrics[svc] = {
-                        "error_rate": max(0.0, min(1.0, err)),
-                        "good": good,
-                        "total": max(1, total),
-                        "rps": float(p.get("rps", 100.0)),
-                        "excluded_canary": int(p.get("excluded_canary", 0)),
-                        "excluded_rl": int(p.get("excluded_rl", 0)),
-                        "excluded_retries": int(p.get("excluded_retries", 0)),
-                    }
+            for row in session.scalars(select(SloConfigRow)).all():
+                configs[row.service_id] = {
+                    "service_id": row.service_id,
+                    "objective": float(row.objective),
+                    "version": int(row.version),
+                }
+
+            open_incs = session.scalars(
+                select(IncidentRow).where(IncidentRow.status.in_(active_statuses))
+            ).all()
+            if not open_incs:
+                return configs, metrics
+
+            inc_ids = [inc.id for inc in open_incs]
+            recovered_ids = set(
+                session.scalars(
+                    select(VerificationResultRow.incident_id).where(
+                        VerificationResultRow.incident_id.in_(inc_ids),
+                        VerificationResultRow.recovered.is_(True),
+                    )
+                ).all()
+            )
+            sims_by_inc = {
+                sim.incident_id: sim.id
+                for sim in session.scalars(
+                    select(SimulationRunRow).where(SimulationRunRow.incident_id.in_(inc_ids))
+                ).all()
+            }
+            active_run_ids = [sims_by_inc[iid] for iid in inc_ids if iid in sims_by_inc and iid not in recovered_ids]
+            sli_by_run: dict[str, dict[str, Any]] = {}
+            if active_run_ids:
+                sli_rows = session.scalars(
+                    select(ObservationRow).where(
+                        ObservationRow.run_id.in_(active_run_ids),
+                        ObservationRow.kind == "metric",
+                        ObservationRow.phase == "pre_action",
+                    )
+                ).all()
+                for ob in sli_rows:
+                    p = ob.payload or {}
+                    if p.get("name") in {"sli_window_summary", "edge_error_rate"} and ob.run_id:
+                        sli_by_run[ob.run_id] = p
+
+            for inc in open_incs:
+                if inc.id in recovered_ids:
+                    continue
+                rid = sims_by_inc.get(inc.id)
+                sli_p = sli_by_run.get(rid or "", {})
+                if sli_p:
+                    err = float(sli_p.get("value", 0.01))
+                    total = int(sli_p.get("total", 30000))
+                    good = int(sli_p.get("good", max(0, round(total * (1.0 - err)))))
+                    rps = float(sli_p.get("rps", 100.0))
+                    ex_can = int(sli_p.get("excluded_canary", 0))
+                    ex_rl = int(sli_p.get("excluded_rl", 0))
+                    ex_ret = int(sli_p.get("excluded_retries", 0))
+                else:
+                    err = 0.08 if inc.severity == Severity.SEV_1.value else 0.015
+                    total = 30000
+                    good = round(total * (1.0 - err))
+                    rps = 100.0
+                    ex_can = ex_rl = ex_ret = 0
+
+                cause_obj = str((inc.attributed_cause or {}).get("object_name", ""))
+                cause_note = str((inc.attributed_cause or {}).get("mechanism", "")) or inc.severity
+                impacted = list(inc.blast_radius or [])
+                if not impacted and cause_obj:
+                    impacted = [cause_obj]
+                for svc in impacted:
+                    prev = metrics.get(svc)
+                    if prev is None or err > prev["error_rate"]:
+                        metrics[svc] = {
+                            "error_rate": max(0.0, min(1.0, err)),
+                            "good": good,
+                            "total": max(1, total),
+                            "rps": rps,
+                            "excluded_canary": ex_can,
+                            "excluded_rl": ex_rl,
+                            "excluded_retries": ex_ret,
+                            "incident_id": inc.id,
+                            "severity": inc.severity,
+                            "note": cause_note,
+                        }
         return configs, metrics
 
     def save_verification_result(self, data: dict[str, Any]) -> None:
